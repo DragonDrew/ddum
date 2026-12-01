@@ -2,6 +2,10 @@
 
 What changed in each release, and what to do about it.
 
+## Unreleased
+
+- Dependencies: goose 3.30.2, modernc.org/sqlite 1.63.0, and a newer distroless base image for the bot. CI: setup-go 7.1.0 and cosign-installer 4.1.4.
+
 ## 0.13.1 (2026-12-02)
 
 A security update for the bot's Discord connection.
