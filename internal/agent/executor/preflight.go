@@ -180,6 +180,40 @@ func (x *Executor) composeLimit() time.Duration {
 	return defaultComposeTimeout
 }
 
+// putBackEdits restores the Compose files already edited when a later edit
+// fails, before any container was recreated (from a code review,
+// 2026-11-29): a later manual docker compose up mustn't pick up half an update.
+// Every file is tried, and each one that couldn't be put back is named.
+// tagsMoved says whether image tags were moved before the edits (a deploy);
+// if they weren't (a rollback edits first) and every file is back, nothing
+// changed at all, and the error says so with a code ChangedNothing covers.
+func (x *Executor) putBackEdits(se *stepError, edited map[string][]byte, tagsMoved bool) *stepError {
+	paths := make([]string, 0, len(edited))
+	for path := range edited {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	var stuck []string
+	for _, path := range paths {
+		if err := replaceFile(path, edited[path]); err != nil {
+			x.Log.Warn("could not put a Compose file back", "file", path, "err", err)
+			stuck = append(stuck, path)
+		}
+	}
+	switch {
+	case len(stuck) > 0:
+		se.msg += "; " + strings.Join(stuck, ", ") + " couldn't be put back and " + map[bool]string{true: "holds", false: "hold"}[len(stuck) == 1] + " part of the update"
+	case len(edited) > 0:
+		se.msg += "; the Compose files already edited were put back"
+		if !tagsMoved {
+			se.code = protocol.FailIneligible
+		}
+	case !tagsMoved:
+		se.code = protocol.FailIneligible
+	}
+	return se
+}
+
 // restoreEdits puts edited files back after `compose up` failed, unless a
 // container did change, in which case the files describe what now runs and
 // Roll back is the way out. It reports whether the files were restored.
@@ -196,11 +230,12 @@ func (x *Executor) restoreEdits(ctx context.Context, project string, names []str
 			return false
 		}
 	}
-	for path, data := range edited {
+	ok := true
+	for path, data := range edited { // every file is tried
 		if err := replaceFile(path, data); err != nil {
 			x.Log.Warn("could not put a Compose file back", "file", path, "err", err)
-			return false
+			ok = false
 		}
 	}
-	return true
+	return ok
 }

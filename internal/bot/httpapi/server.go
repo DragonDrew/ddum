@@ -293,6 +293,13 @@ func (s *Server) verifyLegacy(w http.ResponseWriter, r *http.Request, state stor
 		}}})
 		return an, true
 	}
+	// Protocol 1 has no nonce: its signature (over the timestamp and body)
+	// stands in for one, so a captured request can't be sent again within
+	// the clock window.
+	if !s.freshNonce(r.Header.Get(protocol.HeaderAgentID), "v1 "+r.Header.Get(protocol.HeaderSignature), now) {
+		s.refuse(w, r, errors.New("this protocol 1 request was already received"))
+		return an, true
+	}
 	return an, false
 }
 

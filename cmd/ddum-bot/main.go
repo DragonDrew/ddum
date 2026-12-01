@@ -175,6 +175,9 @@ func run() int {
 	api.AfterFinish = func(op store.Operation) {
 		go autoRollback.OperationFinished(context.Background(), op)
 	}
+	// Failed deployments of the last hour again, at start-up and every
+	// minute: a restart between the result and its rollback loses nothing.
+	go autoRollback.RunSweeps(ctx)
 	handler := api.Handler()
 	if addTestAPI != nil {
 		handler = addTestAPI(router, handler)

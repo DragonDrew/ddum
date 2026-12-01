@@ -38,6 +38,8 @@ type GitConfig struct {
 	URL            string `json:"URL"`
 	ReferenceName  string `json:"ReferenceName"`
 	ConfigFilePath string `json:"ConfigFilePath"`
+	// ConfigHash is the commit Portainer last deployed.
+	ConfigHash string `json:"ConfigHash"`
 }
 
 // Stack is a Portainer stack.

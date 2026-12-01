@@ -536,3 +536,83 @@ func TestPullGivesUpAfterRetries(t *testing.T) {
 		t.Fatalf("attempts = %d, want 4 (1 + 3 retries)", 10-h.runner.pullFails)
 	}
 }
+
+// A service scaled after the plan (the inventory still says one replica):
+// the update stops before anything is edited or recreated.
+func TestAServiceScaledAfterPlanningIsNotUpdated(t *testing.T) {
+	h := newHarness(t, literalCompose, "")
+	pendingTags["web"] = "docker.io/library/nginx:1.27"
+	web := func(n, id string) docker.Container {
+		return docker.Container{ID: id, Name: "app-web-" + n, Labels: map[string]string{discovery.LabelComposeProject: "app",
+			discovery.LabelComposeService: "web", discovery.LabelComposeContainerNumber: n},
+			ImageRef: "nginx:1.27", ImageID: "img-old", State: "running", Health: "none"}
+	}
+	h.engine.Set([]docker.Container{web("1", "old-web"), web("2", "old-web-2"),
+		{ID: "old-db", Name: "app-db-1", Labels: map[string]string{discovery.LabelComposeProject: "app", discovery.LabelComposeService: "db",
+			discovery.LabelComposeContainerNumber: "1"}, ImageRef: "postgres:16", ImageID: "img-db", State: "running", Health: "none"},
+	}, map[string]docker.Image{
+		"img-old": {ID: "img-old", RepoDigests: []string{"nginx@" + dg("a")}},
+		"img-db":  {ID: "img-db", RepoDigests: []string{"postgres@" + dg("d")}},
+	})
+	before, _ := os.ReadFile(filepath.Join(h.dir, "compose.yaml"))
+	evs := h.run(command(ids.V7{}.New(), webChange("1.27", dg("b"))))
+	if got := last(evs); got.Type != protocol.EventFailed || got.Code != protocol.FailIneligible || !strings.Contains(got.Message, "2 replicas") {
+		t.Fatalf("events = %s %+v", types(evs), got)
+	}
+	if h.ran("up") {
+		t.Fatal("compose up ran for a scaled service")
+	}
+	if after, _ := os.ReadFile(filepath.Join(h.dir, "compose.yaml")); string(after) != string(before) {
+		t.Fatal("the Compose file was edited")
+	}
+}
+
+// A digest mismatch is found before any tag moves, so the host's tags still
+// name the images they did.
+func TestDigestMismatchMovesNoTag(t *testing.T) {
+	h := newHarness(t, literalCompose, "")
+	h.runner.mismatch = true
+	h.run(command(ids.V7{}.New(), webChange("1.27", dg("b"))))
+	for _, tg := range h.engine.Tags {
+		if strings.HasSuffix(tg, "-> docker.io/library/nginx:1.27") {
+			t.Fatalf("tag moved before the digest check: %v", h.engine.Tags)
+		}
+	}
+}
+
+// When a later tag fails, the tags already moved are put back, so the
+// failure still means nothing changed.
+func TestTagFailurePutsEarlierTagsBack(t *testing.T) {
+	h := newHarness(t, literalCompose, "")
+	h.engine.Update(func(l []docker.Container, imgs map[string]docker.Image) ([]docker.Container, map[string]docker.Image) {
+		imgs["docker.io/library/nginx:1.27"] = imgs["img-old"]
+		return l, imgs
+	})
+	h.engine.TagErr, h.engine.TagErrFor = errors.New("no space left on device"), "docker.io/library/postgres:16"
+	id := ids.V7{}.New()
+	cmd := command(id, webChange("1.27", dg("b")))
+	var p protocol.DeployPayload
+	if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.Targets[0].Services = append(p.Targets[0].Services, protocol.ServiceChange{ContainerID: "c-db", IdentityKey: "db",
+		Current: protocol.ImageState{ImageRef: "postgres:16", Digest: dg("d")},
+		Desired: protocol.ImageState{ImageRef: "docker.io/library/postgres:16", Digest: dg("e")}})
+	cmd.Payload, _ = json.Marshal(p)
+	evs := h.run(cmd)
+	if got := last(evs); got.Type != protocol.EventFailed || got.Code != protocol.FailPull {
+		t.Fatalf("events = %s %+v", types(evs), got)
+	}
+	if h.ran("up") {
+		t.Fatal("compose up ran after a tag failed")
+	}
+	if !slices.Contains(h.engine.Tags, "img-old -> docker.io/library/nginx:1.27") {
+		t.Errorf("nginx:1.27 wasn't put back: %v", h.engine.Tags)
+	}
+	h.engine.Update(func(l []docker.Container, imgs map[string]docker.Image) ([]docker.Container, map[string]docker.Image) {
+		if got := imgs["docker.io/library/nginx:1.27"].ID; got != "img-old" {
+			t.Errorf("nginx:1.27 names %q after the failure, want img-old (tags: %v)", got, h.engine.Tags)
+		}
+		return l, imgs
+	})
+}

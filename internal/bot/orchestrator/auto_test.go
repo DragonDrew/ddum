@@ -141,6 +141,43 @@ func TestAutoRollbackOnFailure(t *testing.T) {
 	}
 }
 
+// TestAutoRollbackSweepCatchesAMissedOne: the bot stopped after saving the
+// failure but before its rollback; the sweep at start-up queues it, once.
+func TestAutoRollbackSweepCatchesAMissedOne(t *testing.T) {
+	db, a, _ := setup(t)
+	ctx := context.Background()
+	db.RecordPoll(ctx, store.Poll{AgentID: agentID, HostName: "h", PollInterval: 15, Docker: protocol.DockerInfo{Arch: "amd64"},
+		Capabilities: []string{protocol.CapActionDeploy, protocol.CapActionRollback, protocol.CapTagChangeEdit}, At: t0})
+	op := a.Evaluate(ctx)[0].Operation
+	h, _ := db.Hosts(ctx, false)
+	db.DispatchCommands(ctx, h[0].ID, 120, t0)
+	db.RecordEvents(ctx, agentID, op.ID, []protocol.Event{{Seq: 1, Type: protocol.EventAccepted},
+		{Seq: 2, Type: protocol.EventFailed, Code: protocol.FailVerify, Result: &protocol.Result{
+			Snapshots: []protocol.SnapshotRef{{SnapshotID: "00000000-0000-7000-8000-0000000005a1", StackID: op.ScopeID}}}}}, t0)
+	// No OperationFinished: the bot stopped here.
+	rec := &rbRecorder{}
+	ar := &AutoRollback{Store: db, Notify: rec, Log: a.Log, Now: func() time.Time { return t0.Add(time.Minute) }, ExpiryMinutes: 60}
+	ar.Sweep(ctx)
+	ar.Sweep(ctx) // again: the queued rollback is the latest now, so nothing more
+	if len(rec.queued) != 1 || rec.queued[0].Kind != "rollback" {
+		t.Fatalf("swept rollbacks = %+v", rec.queued)
+	}
+	// Someone cancels it: the sweep doesn't queue it again.
+	if _, err := db.CancelOperation(ctx, rec.queued[0].ID, store.Actor{Kind: "user", DiscordID: "u1"}, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ar.Sweep(ctx)
+	if len(rec.queued) != 1 {
+		t.Fatalf("a cancelled auto-rollback was queued again: %+v", rec.queued)
+	}
+	// Older than the window: left alone.
+	late := &rbRecorder{}
+	(&AutoRollback{Store: db, Notify: late, Log: a.Log, Now: func() time.Time { return t0.Add(2 * time.Hour) }, ExpiryMinutes: 60}).Sweep(ctx)
+	if len(late.queued) != 0 {
+		t.Fatalf("an old failure was rolled back: %+v", late.queued)
+	}
+}
+
 // TestFailedAutoDeployDoesNotLoop: a rollback returns the update to detected,
 // and the engine runs after every inventory, so a bad image must not be
 // deployed and rolled back again and again.

@@ -2,6 +2,39 @@
 
 What changed in each release, and what to do about it.
 
+## 0.13.0 (2026-12-02)
+
+Fixes from three code reviews: rollbacks, Portainer stacks, Compose edits and image tags.
+
+**Upgrading:** no database changes. Bot and agent both change; update the bot, then the agents (most fixes are in the agent). If you roll back, 0.12.0 starts on the same database.
+
+Fixes from a code review (2026-11-29), each checked against the code first:
+
+### Fixes
+
+- **An automatic rollback isn't lost when the bot restarts.** The bot looks again at deployments that failed in the last hour, at start-up and every minute, and queues the rollback their policy wants if it hasn't been. A rollback already queued, or any later operation, stops it repeating.
+- **A Portainer stack saved while an update was being prepared isn't overwritten.** Just before sending the stack file and variables, the agent reads them again; if someone changed them in Portainer meanwhile, it stops with nothing sent. Rollbacks check the same way.
+- **A Git-based Portainer stack whose branch moved is reported.** Portainer redeploys from the branch, so new commits come along with the image; when the deployed commit changes, the update completes (it's verified like any other) with a warning saying which commits, rather than passing as the image update alone.
+- **A failed Compose edit puts back the files already edited**, for updates and rollbacks, so a later manual `docker compose up` doesn't apply half an update.
+- **A service scaled after the update was planned isn't updated**, and verification fails if a target has more than one container, instead of checking only the first.
+
+Fixes from a second code review (2026-11-29, Claude's code-review skill):
+
+- **A cancelled automatic rollback stays cancelled.** The minute-by-minute sweep above skips a deployment that already had a rollback in any state, so one someone cancelled (or that expired) isn't queued again.
+- **A Portainer update or rollback is checked before any image tag moves.** The stack (and, for an update, the replica count) is checked after the pulls and before tagging, so a refusal leaves the host as it was; a change caught at the last check, after the tags moved, is a failure with something changed, so the stack is held and a rollback can follow.
+- **A Git-based stack's variables are checked before its redeploy**, as a file stack's already were, so a variable changed in Portainer during the pulls isn't undone.
+- **A rollback whose `docker compose up` fails puts the Compose files back** when no container changed, as an update already did.
+- **Putting edited files back tries every file** and names each one that couldn't be, and when a rollback puts all its edits back before anything else changed, it counts as nothing changed (no hold, no needless rollback).
+- **A protocol 1 request can't be replayed:** its signature stands in for the nonce protocol 1 doesn't have.
+
+Fixes from a third code review (2026-12-02):
+
+- **A digest mismatch leaves every tag as it was.** The pulled image's digest is checked before any tag moves; before, the tag had already moved, so the next unrelated `docker compose up` could start the unapproved image. If a later tag fails, the tags already moved are put back.
+- **Putting Compose files back after a failed rollback tries every file**, not only those before the first one that failed.
+- **A failed container list just before updating stops the update** instead of skipping the replica check.
+- **A retag that fails during a Compose rollback puts the edited files back.**
+- A Portainer refusal's message reads right for a rollback as well as an update.
+
 ## 0.12.0 (2026-11-26)
 
 More tag styles are tracked by version.

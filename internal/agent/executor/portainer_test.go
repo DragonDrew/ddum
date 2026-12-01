@@ -21,10 +21,29 @@ type fakePortainer struct {
 	content string
 	updates int
 	gitRuns int
+	reads   int
+	editAt  int // the read at which someone saves the stack in Portainer
+	// branchMoved: the commit a Git redeploy ends up on, when the branch moved.
+	branchMoved string
 }
 
-func (f *fakePortainer) Stack(context.Context, int) (portainer.Stack, error) { return f.stack, nil }
-func (f *fakePortainer) StackFile(context.Context, int) (string, error)      { return f.content, nil }
+// Stack answers a copy, as a fresh read from the API would.
+func (f *fakePortainer) Stack(context.Context, int) (portainer.Stack, error) {
+	s := f.stack
+	if s.GitConfig != nil {
+		g := *s.GitConfig
+		s.GitConfig = &g
+	}
+	s.Env = append([]portainer.Pair(nil), s.Env...)
+	return s, nil
+}
+func (f *fakePortainer) StackFile(context.Context, int) (string, error) {
+	f.reads++
+	if f.editAt > 0 && f.reads == f.editAt {
+		f.content += "# saved in Portainer meanwhile\n"
+	}
+	return f.content, nil
+}
 
 func (f *fakePortainer) UpdateFileStack(_ context.Context, id int, content string, env []portainer.Pair) error {
 	f.updates++
@@ -34,6 +53,9 @@ func (f *fakePortainer) UpdateFileStack(_ context.Context, id int, content strin
 
 func (f *fakePortainer) RedeployGitStack(_ context.Context, s portainer.Stack) error {
 	f.gitRuns++
+	if f.branchMoved != "" && f.stack.GitConfig != nil {
+		f.stack.GitConfig.ConfigHash = f.branchMoved // the branch had new commits
+	}
 	return f.redeploy()
 }
 
@@ -92,6 +114,42 @@ func TestPortainerLiteralTagChangeAndRollback(t *testing.T) {
 	}
 }
 
+// The stack saved in Portainer between the plan and the update: nothing is
+// sent, so the change isn't overwritten with the planned copy.
+func TestPortainerStackChangedMeanwhileIsNotOverwritten(t *testing.T) {
+	h, fp := portainerHarness(t, literalCompose, nil, false)
+	fp.editAt = 3 // read by the two planning passes, then by the check just before writing
+	evs := h.run(command(ids.V7{}.New(), webChange("1.28", dg("b"))))
+	if l := last(evs); l.Type != protocol.EventFailed || l.Code != protocol.FailIneligible || !strings.Contains(l.Message, "changed in Portainer") {
+		t.Fatalf("deploy: %s %+v", types(evs), l)
+	}
+	if fp.updates != 0 || !strings.Contains(fp.content, "saved in Portainer meanwhile") {
+		t.Fatalf("the stack was written (%d updates): %q", fp.updates, fp.content)
+	}
+	// Checked after the pulls and before any image tag moved: only the
+	// snapshot's pin was tagged, so "nothing changed" is true.
+	for _, tg := range h.engine.Tags {
+		if !strings.Contains(tg, "ddum-rollback/") {
+			t.Fatalf("an image tag moved before the refusal: %v", h.engine.Tags)
+		}
+	}
+}
+
+// Changed in Portainer after the tags moved (at the last check, just before
+// the write): a failure with something changed, so a hold and a rollback
+// apply.
+func TestPortainerStackChangedAfterTagsIsAChange(t *testing.T) {
+	h, fp := portainerHarness(t, literalCompose, nil, false)
+	fp.editAt = 4 // after the check before tagging, at the one just before writing
+	evs := h.run(command(ids.V7{}.New(), webChange("1.28", dg("b"))))
+	if l := last(evs); l.Type != protocol.EventFailed || l.Code != protocol.FailDeploy || !strings.Contains(l.Message, "already moved") {
+		t.Fatalf("deploy: %s %+v", types(evs), l)
+	}
+	if fp.updates != 0 {
+		t.Fatalf("the stack was written (%d updates)", fp.updates)
+	}
+}
+
 // A rollback sends back the stack as it is now, with only the tag put back.
 func TestPortainerRollbackKeepsLaterChanges(t *testing.T) {
 	content := "services:\n  web:\n    image: nginx:${WEB_TAG}\n  db:\n    image: postgres:16\n"
@@ -135,6 +193,21 @@ func TestPortainerGitStack(t *testing.T) {
 	evs = h.run(command(ids.V7{}.New(), webChange("1.28", dg("c"))))
 	if evs[0].Type != protocol.EventRejected || !strings.Contains(evs[0].Message, "git_managed") {
 		t.Fatalf("git tag change: %+v", evs)
+	}
+}
+
+// A Git redeploy that brought new commits along is reported, not passed as
+// the image update alone. The redeploy itself worked and the containers run
+// the new images, so it completes (and is verified) with a warning; failing
+// it would mark the update failed and call DDUM's own change drift.
+func TestPortainerGitRedeployOnAMovedBranchIsReported(t *testing.T) {
+	h, fp := portainerHarness(t, literalCompose, nil, true)
+	fp.stack.GitConfig.ConfigHash = "aaaaaaaaaaaaaaaa"
+	fp.branchMoved = "bbbbbbbbbbbbbbbb"
+	evs := h.run(command(ids.V7{}.New(), webChange("1.27", dg("b"))))
+	l := last(evs)
+	if l.Type != protocol.EventCompleted || l.Result == nil || len(l.Result.Warnings) != 1 || !strings.Contains(l.Result.Warnings[0], "new commits on refs/heads/main") {
+		t.Fatalf("moved branch: %s %+v", types(evs), l)
 	}
 }
 

@@ -24,9 +24,11 @@ type projectContainer struct {
 	configHash   string
 	mounts       []docker.Mount
 	env          []string
+	replicas     int // how many containers the service has
 }
 
-// projectContainers returns each service's lowest-numbered container.
+// projectContainers returns each service's lowest-numbered container, with
+// how many it has.
 func (x *Executor) projectContainers(ctx context.Context, project string) (map[string]projectContainer, error) {
 	list, err := x.Engine.Containers(ctx)
 	if err != nil {
@@ -34,6 +36,7 @@ func (x *Executor) projectContainers(ctx context.Context, project string) (map[s
 	}
 	out := map[string]projectContainer{}
 	nums := map[string]int{}
+	count := map[string]int{}
 	for _, c := range list {
 		l := c.Labels
 		if l[discovery.LabelComposeProject] != project || strings.EqualFold(l[discovery.LabelComposeOneoff], "true") {
@@ -46,6 +49,7 @@ func (x *Executor) projectContainers(ctx context.Context, project string) (map[s
 			}
 		}
 		key := l[discovery.LabelComposeService]
+		count[key]++
 		n, err := strconv.Atoi(l[discovery.LabelComposeContainerNumber])
 		if err != nil {
 			n = 1 << 30
@@ -57,6 +61,10 @@ func (x *Executor) projectContainers(ctx context.Context, project string) (map[s
 		out[key] = projectContainer{key: key, id: c.ID, imageID: c.ImageID, state: c.State, health: c.Health,
 			restartCount: c.RestartCount, configHash: l[labelComposeConfigHash], mounts: c.Mounts, env: c.Env,
 			protected: strings.EqualFold(l[discovery.LabelProtected], "true") || l[discovery.LabelSelf] == protocol.SelfAgent}
+	}
+	for key, c := range out {
+		c.replicas = count[key]
+		out[key] = c
 	}
 	return out, nil
 }
@@ -104,6 +112,11 @@ func (x *Executor) verify(ctx context.Context, sp stackPlan, before map[string]p
 				problems[key] = "container is " + c.state
 				delete(watches, key)
 				continue
+			case c.replicas > 1:
+				// Only the first replica is checked here; the others aren't
+				// (from a code review, 2026-11-29).
+				setOutcome(key, protocol.OutcomeFailed, "scaled during the update")
+				return now, fail(protocol.FailVerify, "%s has %d replicas now; DDUM checks one-replica services only", key, c.replicas)
 			}
 			if s.imageID == "" || c.imageID != s.imageID {
 				img, err := x.Engine.Image(ctx, c.imageID)

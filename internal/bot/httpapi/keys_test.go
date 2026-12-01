@@ -170,6 +170,38 @@ func TestProtocolOneIsOnlyForApprovedAgentsWithoutAKey(t *testing.T) {
 	}
 }
 
+// A captured protocol 1 request can't be sent again: its signature stands in
+// for the nonce protocol 1 lacks.
+func TestProtocolOneReplayIsRefused(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	res, err := r.db.RecordPoll(ctx, store.Poll{AgentID: agentB, HostName: "old", PollInterval: 30,
+		Docker: protocol.DockerInfo{Arch: "amd64"}, At: r.clock.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.db.ApproveHost(ctx, res.Host.ID, owner, r.clock.Now())
+	body, _ := json.Marshal(protocol.PollRequest{ProtocolVersion: 1, AgentID: agentB, HostName: "old"})
+	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+protocol.PathPoll, bytes.NewReader(body))
+	protocol.SignHTTPRequest(req, key, agentB, body, r.clock.Now())
+	send := func() int {
+		again, _ := http.NewRequest(http.MethodPost, req.URL.String(), bytes.NewReader(body))
+		again.Header = req.Header.Clone()
+		resp, err := r.srv.Client().Do(again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := send(); got != http.StatusOK {
+		t.Fatalf("first: %d", got)
+	}
+	if got := send(); got == http.StatusOK {
+		t.Fatalf("a replayed protocol 1 request was accepted")
+	}
+}
+
 func TestTheBotKeyStaysTheSameAcrossARestart(t *testing.T) {
 	r := newRig(t)
 	resp, _ := r.post(agentA, key, newKey(t))

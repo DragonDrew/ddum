@@ -1,16 +1,32 @@
 name: ci
 
+# Actions minutes are free on the public repo (DragonDrew/ddum) and billed on this private one, which shares this
+# file through scripts/public-copy.sh. So the public repo runs every job on every event, and the private repo runs:
+#   a branch push      -> test (lint, race tests, build, vuln: a few minutes)
+#   a pull request     -> e2e (the branch push already ran test)
+#   a manual run       -> test and e2e
+#   the weekly schedule -> nothing (the public repo runs it)
+# The public release workflow runs make check and make e2e before it publishes. Tags and docs-only pushes skip ci.
 on:
   push:
+    tags-ignore: ["**"]
+    paths-ignore: ["**/*.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**/*.md", "docs/**"]
   schedule:
     - cron: "17 4 * * 1" # new advisories and base images, weekly
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +39,7 @@ jobs:
       - run: make vuln
 
   e2e:
+    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,7 +47,7 @@ jobs:
 
   # GitHub's arm64 runners are only free for public repositories.
   e2e-arm64:
-    if: ${{ !github.event.repository.private }}
+    if: github.repository == 'DragonDrew/ddum'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

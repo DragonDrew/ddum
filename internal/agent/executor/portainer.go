@@ -3,6 +3,9 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -107,10 +110,33 @@ func (x *Executor) planPortainer(ctx context.Context, sp *stackPlan) error {
 
 // applyPortainer redeploys a Portainer stack through its own update
 // endpoints, so Portainer keeps the stack's name, ID, and ownership.
-func (x *Executor) applyPortainer(ctx context.Context, pp *portainerPlan) error {
-	var err error
+// It runs after image tags moved; the caller checked portainerUnchanged
+// before that. It's checked again here, just before the write, and a stack
+// changed in between is then a failure with something changed (the tags),
+// not "nothing changed", so a hold and a rollback still apply. warning is
+// set when the redeploy worked but brought more than the update.
+func (x *Executor) applyPortainer(ctx context.Context, pp *portainerPlan) (warning string, err error) {
+	// The update sends the planned file (or a Git stack's planned variables).
+	// Someone may have saved the stack in Portainer since: sending the
+	// planned copy would undo that, so it stops instead.
+	if err := x.portainerUnchanged(ctx, pp); err != nil {
+		var se *stepError
+		if errors.As(err, &se) {
+			se.code = protocol.FailDeploy
+			se.msg += " (image tags on this host were already moved)"
+		}
+		return "", err
+	}
 	if pp.stack.GitBased() {
+		deployed := pp.stack.GitConfig.ConfigHash
 		err = x.Portainer.RedeployGitStack(ctx, pp.stack)
+		if err == nil {
+			// Portainer redeploys from the branch, so commits made since the
+			// last deploy come along with the image (from a code review,
+			// 2026-11-29). Its API can't pin a commit. The redeploy itself
+			// worked, so it's verified like any other and this is a warning.
+			warning = x.gitCommitDrift(ctx, pp, deployed)
+		}
 	} else {
 		err = x.Portainer.UpdateFileStack(ctx, pp.stack.ID, pp.newContent, pp.newEnv)
 	}
@@ -118,7 +144,44 @@ func (x *Executor) applyPortainer(ctx context.Context, pp *portainerPlan) error 
 		x.OnPortainerChange(pp.stack.ID)
 	}
 	if err != nil {
-		return fail(protocol.FailDeploy, "Portainer redeploy of stack %d: %v", pp.stack.ID, err)
+		return "", fail(protocol.FailDeploy, "Portainer redeploy of stack %d: %v", pp.stack.ID, err)
+	}
+	return warning, nil
+}
+
+// gitCommitDrift says, when a Git stack's redeploy moved it to a newer
+// commit, what came along; "" when it kept the deployed commit.
+func (x *Executor) gitCommitDrift(ctx context.Context, pp *portainerPlan, before string) string {
+	if before == "" {
+		return "" // this Portainer doesn't say which commit is deployed
+	}
+	ps, err := x.Portainer.Stack(ctx, pp.stack.ID)
+	if err != nil || ps.GitConfig == nil || ps.GitConfig.ConfigHash == "" || ps.GitConfig.ConfigHash == before {
+		return ""
+	}
+	short := func(h string) string { return h[:min(len(h), 12)] }
+	return fmt.Sprintf("the redeploy of stack %d also applied new commits on %s (%s to %s), which this update didn't cover; "+
+		"check what changed in the repository", pp.stack.ID, pp.stack.GitConfig.ReferenceName, short(before), short(ps.GitConfig.ConfigHash))
+}
+
+// portainerUnchanged checks the stack's file and variables (a Git stack's
+// variables) are still the ones the plan was made from (from a code review,
+// 2026-11-29). Portainer has no conditional update, so this is checked just
+// before tags move and again just before the write.
+func (x *Executor) portainerUnchanged(ctx context.Context, pp *portainerPlan) error {
+	ps, err := x.Portainer.Stack(ctx, pp.stack.ID)
+	if err != nil {
+		return fail(protocol.FailIneligible, "read Portainer stack %d again before updating it: %v", pp.stack.ID, err)
+	}
+	content := pp.content
+	if !pp.stack.GitBased() {
+		if content, err = x.Portainer.StackFile(ctx, pp.stack.ID); err != nil {
+			return fail(protocol.FailIneligible, "read Portainer stack file %d again before updating it: %v", pp.stack.ID, err)
+		}
+	}
+	if content != pp.content || !slices.Equal(ps.Env, pp.stack.Env) {
+		return fail(protocol.FailIneligible, "stack %d was changed in Portainer while this operation was being prepared, so nothing was sent; "+
+			"check the change, then try again", pp.stack.ID)
 	}
 	return nil
 }
@@ -153,7 +216,7 @@ func (x *Executor) planPortainerRestore(ctx context.Context, m *snapshotMeta, st
 	if err != nil {
 		return nil, err
 	}
-	pp.newContent, pp.newEnv = content, append([]portainer.Pair(nil), ps.Env...)
+	pp.content, pp.newContent, pp.newEnv = content, content, append([]portainer.Pair(nil), ps.Env...)
 	for _, e := range edits {
 		if e.variable != "" {
 			for j := range pp.newEnv {

@@ -305,7 +305,9 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 			return res, fail(protocol.FailInternal, "journal: %v", err)
 		}
 
-		// Pull, tag, and check the digest before recreating anything.
+		// Pull everything first, then check nothing changed while pulling,
+		// then tag and check the digests, all before recreating anything: a
+		// refusal before any tag moves leaves the host as it was.
 		for _, s := range sp.services {
 			progress(protocol.StepPulling, "pulling "+s.pullRef)
 			if out, err := x.pull(ctx, s.pullRef); err != nil {
@@ -314,15 +316,38 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 				se.output = string(out)
 				return res, se
 			}
-			if err := x.Engine.Tag(ctx, s.pullRef, s.tagRef); err != nil {
-				return res, fail(protocol.FailPull, "tag %s as %s: %v", s.pullRef, s.tagRef, err)
+		}
+		// Scaled since the plan (during the pulls, say): DDUM updates and
+		// checks one-replica services only, so it stops before changing anything.
+		cur, err := x.projectContainers(ctx, sp.stack.Compose.Project)
+		if err != nil {
+			return res, fail(protocol.FailIneligible, "list containers before updating: %v", err)
+		}
+		for _, s := range sp.services {
+			if c := cur[s.change.IdentityKey]; c.replicas > 1 {
+				setOutcome(s.change.IdentityKey, protocol.OutcomeFailed, "scaled since planning")
+				return res, fail(protocol.FailIneligible, "%s has %d replicas now (it was scaled after the update was planned); "+
+					"DDUM updates one-replica services only", s.change.IdentityKey, c.replicas)
 			}
-			img, err := x.Engine.Image(ctx, s.tagRef)
+		}
+		if sp.portainer != nil {
+			if err := x.portainerUnchanged(ctx, sp.portainer); err != nil {
+				return res, err
+			}
+		}
+		// The pulled images' digests are checked before any tag moves, so a
+		// mismatch really leaves the host as it was (FailDigestMismatch counts
+		// as nothing changed: no hold, no rollback).
+		for _, s := range sp.services {
+			img, err := x.Engine.Image(ctx, s.pullRef)
 			if err != nil || !hasDigest(img.RepoDigests, s.repo, s.change.Desired.Digest) {
 				setOutcome(s.change.IdentityKey, protocol.OutcomeFailed, "digest mismatch")
-				return res, fail(protocol.FailDigestMismatch, "%s does not resolve to the approved digest %s; nothing was recreated",
-					s.tagRef, s.change.Desired.Digest)
+				return res, fail(protocol.FailDigestMismatch, "%s does not resolve to the approved digest %s; nothing was changed",
+					s.pullRef, s.change.Desired.Digest)
 			}
+		}
+		if se := x.moveTags(ctx, sp.services); se != nil {
+			return res, se
 		}
 
 		progress(protocol.StepDeploying, "updating "+sp.stack.DisplayName)
@@ -334,12 +359,12 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 			if _, seen := edited[s.edit.file]; !seen {
 				data, err := os.ReadFile(s.edit.file)
 				if err != nil {
-					return res, fail(protocol.FailDeploy, "read %s: %v", s.edit.file, err)
+					return res, x.putBackEdits(fail(protocol.FailDeploy, "read %s: %v", s.edit.file, err), edited, true)
 				}
 				edited[s.edit.file] = data
 			}
 			if err := applyEdit(*s.edit); err != nil {
-				return res, fail(protocol.FailDeploy, "edit the tag of %s: %v", s.change.IdentityKey, err)
+				return res, x.putBackEdits(fail(protocol.FailDeploy, "edit the tag of %s: %v", s.change.IdentityKey, err), edited, true)
 			}
 		}
 
@@ -351,11 +376,15 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 		if sp.portainer != nil {
 			// Portainer redeploys the stack itself; Compose only recreates the
 			// services whose image changed.
-			if err := x.applyPortainer(ctx, sp.portainer); err != nil {
+			warning, err := x.applyPortainer(ctx, sp.portainer)
+			if err != nil {
 				for _, n := range names {
 					setOutcome(n, protocol.OutcomeFailed, "Portainer redeploy failed")
 				}
 				return res, err
+			}
+			if warning != "" {
+				res.Warnings = append(res.Warnings, warning)
 			}
 		} else if out, err := x.composeUp(ctx, sp.stack.Compose, names); err != nil {
 			for _, n := range names {
@@ -455,6 +484,45 @@ func splitList(s string) []string {
 }
 
 // hasDigest reports whether repoDigests holds repo@digest.
+// moveTags points each service's tag at its pulled image. If one fails, the
+// tags already moved are put back (to the image they named, or removed if
+// they named none), so FailPull still means nothing changed. If a tag can't
+// be put back the host did change, and the error says which, with a code
+// that isn't counted as nothing changed.
+func (x *Executor) moveTags(ctx context.Context, services []servicePlan) *stepError {
+	type moved struct{ ref, oldID string }
+	var done []moved
+	for _, s := range services {
+		oldID := ""
+		if img, err := x.Engine.Image(ctx, s.tagRef); err == nil {
+			oldID = img.ID
+		}
+		if err := x.Engine.Tag(ctx, s.pullRef, s.tagRef); err != nil {
+			var stuck []string
+			for i := len(done) - 1; i >= 0; i-- {
+				m := done[i]
+				var perr error
+				if m.oldID != "" {
+					perr = x.Engine.Tag(ctx, m.oldID, m.ref)
+				} else {
+					perr = x.Engine.Untag(ctx, m.ref)
+				}
+				if perr != nil {
+					x.Log.Warn("could not put an image tag back", "tag", m.ref, "err", perr)
+					stuck = append(stuck, m.ref)
+				}
+			}
+			if len(stuck) > 0 {
+				return fail(protocol.FailDeploy, "tag %s as %s: %v; nothing was recreated, but these tags now name the update's images "+
+					"and couldn't be put back: %s", s.pullRef, s.tagRef, err, strings.Join(stuck, ", "))
+			}
+			return fail(protocol.FailPull, "tag %s as %s: %v; the tags moved before it were put back", s.pullRef, s.tagRef, err)
+		}
+		done = append(done, moved{s.tagRef, oldID})
+	}
+	return nil
+}
+
 func hasDigest(repoDigests []string, repo, digest string) bool {
 	for _, rd := range repoDigests {
 		n, err := reference.ParseNormalizedNamed(rd)

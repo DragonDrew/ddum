@@ -17,6 +17,9 @@ type Fake struct {
 	Tags       []string
 	// DigestIDs makes image IDs registry digests, like the containerd store.
 	DigestIDs bool
+	// TagErr, when set, is returned by Tag for the target TagErrFor.
+	TagErr    error
+	TagErrFor string
 }
 
 var _ Engine = (*Fake)(nil)
@@ -73,6 +76,9 @@ func (f *Fake) Tag(_ context.Context, source, target string) error {
 	defer f.mu.Unlock()
 	if f.Err != nil {
 		return f.Err
+	}
+	if f.TagErr != nil && target == f.TagErrFor {
+		return f.TagErr
 	}
 	img, ok := f.Images[source]
 	if !ok {

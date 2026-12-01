@@ -270,3 +270,22 @@ func TestRollbackRejectsPathLikeSnapshotIDs(t *testing.T) {
 		}
 	}
 }
+
+// A rollback whose compose up fails before any container changed puts the
+// files back, as a deploy does: a later manual compose up mustn't downgrade.
+func TestRollbackComposeUpFailurePutsTheFilesBack(t *testing.T) {
+	h := newHarness(t, literalCompose, "")
+	op, snap := h.deployLiteral(t)
+	deployed, _ := os.ReadFile(filepath.Join(h.dir, "compose.yaml"))
+	h.runner.upErr = errors.New("exit status 1")
+	h.runner.upOutput = "bad YAML elsewhere"
+	pendingTags["web"] = "nginx:1.27"
+	evs := h.run(rollbackCommand(ids.V7{}.New(), op, snap))
+	got := last(evs)
+	if got.Type != protocol.EventFailed || !strings.Contains(got.Message, "Compose files were put back") {
+		t.Fatalf("rollback: %s %+v", types(evs), got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.dir, "compose.yaml")); string(b) != string(deployed) {
+		t.Fatalf("compose.yaml should be as deployed again:\n%s", b)
+	}
+}

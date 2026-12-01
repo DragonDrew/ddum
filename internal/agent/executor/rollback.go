@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"os"
 
 	"github.com/distribution/reference"
 
@@ -79,8 +80,9 @@ func (x *Executor) rollback(ctx context.Context, p protocol.RollbackPayload, pro
 	}
 	res := &protocol.Result{}
 	for _, rp := range plans {
-		outcomes, err := x.restore(ctx, rp, p.Verify, progress)
+		outcomes, warnings, err := x.restore(ctx, rp, p.Verify, progress)
 		res.Containers = append(res.Containers, outcomes...)
+		res.Warnings = append(res.Warnings, warnings...)
 		if err != nil {
 			return res, err
 		}
@@ -164,8 +166,10 @@ func restoreEdits(m *snapshotMeta, st protocol.Stack, files, envFiles []discover
 
 // restore puts a stack back as the snapshot recorded it: the tags in its files,
 // the image tags (from the pins), and the containers, then verifies the digests.
-func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.VerifySettings, progress func(step, msg string)) ([]protocol.ContainerOutcome, error) {
+// warnings are what a successful restore also says (a Git stack's new commits).
+func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.VerifySettings, progress func(step, msg string)) ([]protocol.ContainerOutcome, []string, error) {
 	m := rp.meta
+	var warnings []string
 	var outcomes []protocol.ContainerOutcome
 	set := func(key, outcome, msg string) {
 		for i := range outcomes {
@@ -187,26 +191,39 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 
 	progress(protocol.StepDeploying, "restoring the tags and images of "+rp.stack.DisplayName)
 	var pp *portainerPlan
+	edited := map[string][]byte{} // each Compose file as it was, to put back if a later step fails
 	if m.PortainerStackID != 0 {
 		var err error
 		if pp, err = x.planPortainerRestore(ctx, m, rp.stack); err != nil {
-			return outcomes, err
+			return outcomes, nil, err
+		}
+		// Changed in Portainer since? Then stop before any tag moves.
+		if err := x.portainerUnchanged(ctx, pp); err != nil {
+			return outcomes, nil, err
 		}
 	} else {
 		edits, err := x.composeRestoreEdits(m, rp.stack)
 		if err != nil {
-			return outcomes, err
+			return outcomes, nil, err
 		}
 		for _, e := range edits {
+			if _, seen := edited[e.file]; !seen {
+				data, err := os.ReadFile(e.file)
+				if err != nil {
+					return outcomes, nil, x.putBackEdits(fail(protocol.FailDeploy, "read %s: %v", e.file, err), edited, false)
+				}
+				edited[e.file] = data
+			}
 			if err := applyEdit(e); err != nil {
-				return outcomes, fail(protocol.FailDeploy, "put back the tag in %s: %v", e.file, err)
+				return outcomes, nil, x.putBackEdits(fail(protocol.FailDeploy, "put back the tag in %s: %v", e.file, err), edited, false)
 			}
 		}
 	}
 	for _, s := range m.Services {
 		if err := x.Engine.Tag(ctx, s.Pin, s.ImageRef); err != nil {
 			set(s.IdentityKey, protocol.OutcomeFailed, "retag failed")
-			return outcomes, fail(protocol.FailDeploy, "tag %s as %s: %v", s.Pin, s.ImageRef, err)
+			// No container changed yet: the files go back to match them.
+			return outcomes, nil, x.putBackEdits(fail(protocol.FailDeploy, "tag %s as %s: %v", s.Pin, s.ImageRef, err), edited, true)
 		}
 		// Removing an image's last tag also drops its repo@digest record. Pulling
 		// by digest restores it (only the manifest moves: the layers are local),
@@ -219,11 +236,15 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 	}
 	before, _ := x.projectContainers(ctx, rp.stack.Compose.Project)
 	if pp != nil {
-		if err := x.applyPortainer(ctx, pp); err != nil {
+		warning, err := x.applyPortainer(ctx, pp)
+		if err != nil {
 			for _, n := range names {
 				set(n, protocol.OutcomeFailed, "Portainer redeploy failed")
 			}
-			return outcomes, err
+			return outcomes, nil, err
+		}
+		if warning != "" {
+			warnings = append(warnings, warning)
 		}
 	} else if out, err := x.composeUp(ctx, rp.stack.Compose, names); err != nil {
 		for _, n := range names {
@@ -231,7 +252,11 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 		}
 		se := fail(protocol.FailDeploy, "docker compose up: %v", err)
 		se.output = string(out)
-		return outcomes, se
+		// As a deploy does: no container changed, so the files go back too.
+		if x.restoreEdits(ctx, rp.stack.Compose.Project, names, before, edited) {
+			se.msg += "; no container changed, so the Compose files were put back"
+		}
+		return outcomes, nil, se
 	}
 	progress(protocol.StepVerifying, "waiting for the restored containers")
 	after, err := x.verify(ctx, sp, before, v, set)
@@ -243,7 +268,7 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 			}
 		}
 	}
-	return outcomes, err
+	return outcomes, warnings, err
 }
 
 // rollbackLocally restores a snapshot without the bot, after a failed bot
@@ -262,6 +287,6 @@ func (x *Executor) rollbackLocally(ctx context.Context, snapshotID string, v pro
 	if st == nil || st.Compose == nil {
 		return fail(protocol.FailInternal, "stack %s is gone", m.StackFingerprint)
 	}
-	_, err = x.restore(ctx, rollbackPlan{meta: m, stack: *st}, v, progress)
+	_, _, err = x.restore(ctx, rollbackPlan{meta: m, stack: *st}, v, progress)
 	return err
 }

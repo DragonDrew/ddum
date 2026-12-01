@@ -200,6 +200,54 @@ type AutoRollback struct {
 
 // OperationFinished is called for every finished operation.
 func (a *AutoRollback) OperationFinished(ctx context.Context, op store.Operation) {
+	a.consider(ctx, op, false)
+}
+
+// sweepWindow is how far back Sweep looks for failed deployments.
+const sweepWindow = time.Hour
+
+// Sweep offers each deployment that failed in the last hour to the
+// auto-rollback again (from a code review, 2026-11-29). OperationFinished
+// runs once, after the result is saved: a bot that stopped in between, or a
+// rollback refused for a passing reason (the agent briefly offline), would
+// otherwise never be rolled back. It's safe to repeat: a rollback already
+// queued, or any later operation on the scope, makes the deployment no
+// longer the latest, and CreateRollback refuses it; and a deployment that
+// already had a rollback, in any state, is skipped, so one someone
+// cancelled (or that expired) isn't queued again.
+func (a *AutoRollback) Sweep(ctx context.Context) {
+	ops, err := a.Store.Operations(ctx, store.OperationFilter{Limit: 200})
+	if err != nil {
+		a.Log.Error("auto-rollback sweep: list operations", "err", err)
+		return
+	}
+	since := a.Now().Add(-sweepWindow)
+	for _, op := range ops {
+		if op.FinishedAt.IsZero() || op.FinishedAt.Before(since) {
+			continue
+		}
+		a.consider(ctx, op, true)
+	}
+}
+
+// RunSweeps sweeps at start-up, then every minute, until ctx ends.
+func (a *AutoRollback) RunSweeps(ctx context.Context) {
+	a.Sweep(ctx)
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.Sweep(ctx)
+		}
+	}
+}
+
+// consider queues a rollback for one finished operation if its policy wants
+// one. quiet: the sweep, where "not possible" is the usual answer.
+func (a *AutoRollback) consider(ctx context.Context, op store.Operation, quiet bool) {
 	if op.Kind != "deploy" || op.Payload.SelfUpdate {
 		return
 	}
@@ -210,6 +258,16 @@ func (a *AutoRollback) OperationFinished(ctx context.Context, op store.Operation
 	}
 	if store.ChangedNothing(op.State, op.Outcome.Code) {
 		return // nothing to restore, and restoring would touch the stack for nothing
+	}
+	if quiet {
+		had, err := a.Store.HasRollbackOf(ctx, op.ID)
+		if err != nil {
+			a.Log.Error("auto-rollback sweep: look for an earlier rollback", "operation_id", op.ID, "err", err)
+			return
+		}
+		if had {
+			return // tried once: cancelled, expired or done, it isn't queued again
+		}
 	}
 	policies, err := a.Store.Policies(ctx)
 	if err != nil {
@@ -233,7 +291,11 @@ func (a *AutoRollback) OperationFinished(ctx context.Context, op store.Operation
 	}
 	rb, err := a.Store.CreateRollback(ctx, op.ID, store.Actor{Kind: "policy"}, a.Now(), a.ExpiryMinutes)
 	if err != nil {
-		a.Log.Warn("auto-rollback not possible", "operation_id", op.ID, "err", err)
+		if quiet {
+			a.Log.Debug("auto-rollback sweep: not possible", "operation_id", op.ID, "err", err)
+		} else {
+			a.Log.Warn("auto-rollback not possible", "operation_id", op.ID, "err", err)
+		}
 		return
 	}
 	a.Log.Info("auto-rollback queued", "operation_id", rb.ID, "original_operation_id", op.ID)

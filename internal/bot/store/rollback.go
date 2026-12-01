@@ -313,6 +313,14 @@ func (s *Store) CanRollBack(ctx context.Context, opID string) error {
 	return err
 }
 
+// HasRollbackOf reports whether a rollback of this operation was ever
+// created, in any state.
+func (s *Store) HasRollbackOf(ctx context.Context, origID string) (bool, error) {
+	var n int
+	err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations WHERE kind = 'rollback' AND original_operation_id = ?`, origID).Scan(&n)
+	return n > 0, err
+}
+
 // CreateRollback queues a rollback of a finished deployment.
 // The rollback restores exactly the services that operation changed.
 func (s *Store) CreateRollback(ctx context.Context, origID string, by Actor, at time.Time, expiryMinutes int) (Operation, error) {
