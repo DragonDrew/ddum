@@ -2,6 +2,14 @@
 
 What changed in each release, and what to do about it.
 
+## 0.13.1 (2026-12-02)
+
+A security update for the bot's Discord connection.
+
+**Upgrading:** no database changes. Only the bot uses the affected code; update the bot. The agents can stay on 0.13.0.
+
+- **gorilla/websocket moved past GO-2026-6278** (a weak random number generator for WebSocket mask keys), to the commit that fixes it. The bot's Discord connection (through discordgo) used the affected code. No release of gorilla/websocket has the fix yet, so it's pinned to that commit.
+
 ## 0.13.0 (2026-12-02)
 
 Fixes from three code reviews: rollbacks, Portainer stacks, Compose edits and image tags.
