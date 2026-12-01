@@ -9,7 +9,9 @@ name: ci
 # The public release workflow runs make check and make e2e before it publishes. Tags and docs-only pushes skip ci.
 on:
   push:
-    tags-ignore: ["**"]
+    # Branches only: with no tags filter, tag pushes don't run ci (the release workflow checks those). A tags-ignore
+    # alone would stop branch pushes matching too.
+    branches: ["**"]
     paths-ignore: ["**/*.md", "docs/**"]
   pull_request:
     paths-ignore: ["**/*.md", "docs/**"]
