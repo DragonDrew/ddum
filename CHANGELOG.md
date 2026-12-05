@@ -2,9 +2,17 @@
 
 What changed in each release, and what to do about it.
 
-## Unreleased
+## 0.14.0 (2026-12-05)
 
-- Dependencies: goose 3.30.2, modernc.org/sqlite 1.63.0, and a newer distroless base image for the bot. CI: setup-go 7.1.0 and cosign-installer 4.1.4.
+**Upgrading:** update the bot and every agent together. The bot no longer accepts protocol 1, so an agent older than 0.11 (or one that has never presented its own key) is refused until it is updated: check `/host show` lists a key fingerprint for every host first. Migrations 9 and 10 run at start-up; the bot copies the database to `ddum.db.before-schema-9` first.
+
+- **Agents update from Discord:** an agent's update arrives as its own message, like the bot's. Approving it starts a short-lived helper container that replaces the agent, checks the new one comes up healthy, and puts the old one back if not. Agents update themselves from 0.14 on; this upgrade to 0.14 is the last one by hand.
+- **Protocol 1 removed:** agents sign with their own key (protocol 2, since 0.11). A protocol 1 request gets `426` with a word to update the agent.
+- **Tag patterns:** `/policy set tag_pattern:` takes a regular expression with a `version` group for tags that hold several versions, such as Immich's `14-vectorchord0.4.3-pgvectors0.2.0`. The group is the version followed; the rest of the pattern says what may change.
+- **Shared tag variables:** services whose image tag comes from one `.env` variable or YAML anchor, such as Immich's `IMMICH_VERSION`, are updated together, once both have an update to the same tag. Before, they were held for a manual update.
+- **Purge:** rollback images of deployments that can no longer be rolled back are removed, with the old image itself when nothing else uses it. Weekly on Sunday at 03:00 by default; `/purge schedule` changes it with menus (or a cron expression), and `/purge run` purges now after a preview. Each purge posts one report with the space freed per host. Needs the new agent; older agents are skipped and named in the report.
+- **Cards list each container on two lines:** its name, then `from → to` below it. Versions are no longer cut to 10 characters, so `3.1.0.5790 → 3.1.0.5813` no longer shows as `3.1.0.579… → 3.1.0.579…`, and the list fits a phone. A state or result (OK, Failed) shows only when the containers differ.
+- Dependencies: goose 3.30.2, modernc.org/sqlite 1.63.0, and a newer distroless base image for the bot. CI: setup-go 7.1.0 and cosign-installer 4.1.4; the release also runs the end-to-end rig on arm64 before it publishes.
 
 ## 0.13.1 (2026-12-02)
 

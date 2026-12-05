@@ -13,6 +13,10 @@ import (
 )
 
 // botRestartWarning is shown before a bot self-update.
+// agentRestartWarning explains an agent update.
+const agentRestartWarning = "A helper container replaces this host's agent and checks that the new one comes up healthy; " +
+	"if it doesn't, the helper puts the old one back. Deploys on this host wait until it's done, usually a minute or two."
+
 const botRestartWarning = "This restarts the bot. Discord commands will not respond until it is back. " +
 	"The result is posted when it returns. If the new version fails its checks, the agent restores the current one on its own."
 
@@ -35,13 +39,13 @@ func (r *Router) rollbackButton(ctx context.Context, it Interaction, opID string
 		Description: "Back to the state before this deploy. Only the image tags change in your files, and the updates show as pending again.",
 		Color:       colorWarn,
 	}
-	var rows [][]string
+	var changes []changeRow
 	for _, t := range op.Payload.Targets {
 		for _, s := range t.Services {
-			rows = append(rows, []string{s.IdentityKey, tagOf(s.Desired.ImageRef), tagOf(s.Current.ImageRef)})
+			changes = append(changes, changeRow{name: s.IdentityKey, from: tagOf(s.Desired.ImageRef), to: tagOf(s.Current.ImageRef)})
 		}
 	}
-	e.Description += "\n" + table([]column{{head: "CONTAINER", max: 18}, {head: "NOW", max: 12}, {head: "BACK TO", max: 12}}, rows, 1800)
+	e.Description += "\n" + changeList(changes, 1800)
 	if op.Payload.SelfUpdate {
 		e.Fields = append(e.Fields, field(iconBot+" The bot restarts", botRestartWarning, false))
 	}
@@ -187,19 +191,24 @@ func (r *Router) selfUpdateButton(ctx context.Context, it Interaction, offerID s
 	if err != nil {
 		return ephemeral("That update no longer exists.")
 	}
+	title, warnTitle, warning, label, emoji := iconBot+" Update the ddum bot?", iconWarning+" The bot restarts", botRestartWarning, "Update the bot", "🤖"
+	if c, err := r.Store.Container(ctx, u.ContainerID); err == nil && c.Self == protocol.SelfAgent {
+		title, warnTitle, label, emoji = iconHost+" Update this host's agent?", iconWarning+" The agent restarts", "Update the agent", "🖥️"
+		warning = agentRestartWarning
+	}
 	e := &discordgo.MessageEmbed{
-		Title:       iconBot + " Update the ddum bot?",
+		Title:       title,
 		Author:      author(u.HostName, ""),
 		Description: change(u.CurrentRef, u.CurrentDigest, u.TargetRef, u.TargetDigest),
 		Color:       colorWarn,
-		Fields:      []*discordgo.MessageEmbedField{field(iconWarning+" The bot restarts", botRestartWarning, false)},
+		Fields:      []*discordgo.MessageEmbedField{field(warnTitle, warning, false)},
 	}
 	back := button("Cancel", "", discordgo.SecondaryButton, customID(actCancel))
 	if it.Kind == KindComponent {
 		back = button("Back", "", discordgo.SecondaryButton, customID(actSelfBack, offerID))
 	}
 	return updateTo(Message{Embeds: []*discordgo.MessageEmbed{e}, Components: buttonRow(
-		button("Update the bot", "🤖", discordgo.DangerButton, customID(actApprove, offerID)), back)})
+		button(label, emoji, discordgo.DangerButton, customID(actApprove, offerID)), back)})
 }
 
 // selfBack puts the bot update card back.
@@ -220,7 +229,11 @@ func (r *Router) selfBack(ctx context.Context, offerID string) Response {
 	if err != nil {
 		return r.internalError("load policies", err)
 	}
-	return updateTo(selfUpdateMessage(lineFor(u, c, policies), offerID))
+	h, err := r.Store.Host(ctx, c.HostID)
+	if err != nil {
+		return r.internalError("load host", err)
+	}
+	return updateTo(selfUpdateMessage(lineFor(u, c, policies), h, offerID))
 }
 
 // resultComponents adds Roll back or Clear hold to a result message.

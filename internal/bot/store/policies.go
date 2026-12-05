@@ -19,11 +19,13 @@ const GlobalPolicyID = "00000000-0000-7000-8000-000000000001"
 var globalDefaults = map[string]any{
 	domain.FieldMode: domain.ModeManual, domain.FieldTagTrack: domain.TrackAny,
 	domain.FieldAutoRollback: nil, domain.FieldVerifyTimeout: 120, domain.FieldVerifyStable: 30,
+	domain.FieldTagPattern: nil,
 }
 
 var policyColumn = map[string]string{
 	domain.FieldMode: "mode", domain.FieldTagTrack: "tag_track", domain.FieldAutoRollback: "auto_rollback",
 	domain.FieldVerifyTimeout: "verify_timeout_seconds", domain.FieldVerifyStable: "verify_stable_seconds",
+	domain.FieldTagPattern: "tag_pattern",
 }
 
 // PolicyKey identifies one policy row.
@@ -35,7 +37,7 @@ type PolicyKey struct {
 // Policies returns every policy row by key.
 func (s *Store) Policies(ctx context.Context) (map[PolicyKey]domain.PolicyFields, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT scope_type, COALESCE(scope_id,''), mode, tag_track, auto_rollback,
-		verify_timeout_seconds, verify_stable_seconds FROM policies`)
+		verify_timeout_seconds, verify_stable_seconds, tag_pattern FROM policies`)
 	if err != nil {
 		return nil, err
 	}
@@ -47,9 +49,9 @@ func scanPolicies(rows *sql.Rows) (map[PolicyKey]domain.PolicyFields, error) {
 	out := map[PolicyKey]domain.PolicyFields{}
 	for rows.Next() {
 		var k PolicyKey
-		var mode, track sql.NullString
+		var mode, track, pattern sql.NullString
 		var ar, vt, vs sql.NullInt64
-		if err := rows.Scan(&k.Level, &k.ID, &mode, &track, &ar, &vt, &vs); err != nil {
+		if err := rows.Scan(&k.Level, &k.ID, &mode, &track, &ar, &vt, &vs, &pattern); err != nil {
 			return nil, err
 		}
 		var f domain.PolicyFields
@@ -70,6 +72,9 @@ func scanPolicies(rows *sql.Rows) (map[PolicyKey]domain.PolicyFields, error) {
 		if vs.Valid {
 			v := int(vs.Int64)
 			f.VerifyStable = &v
+		}
+		if pattern.Valid {
+			f.TagPattern = &pattern.String
 		}
 		out[k] = f
 	}
@@ -110,6 +115,9 @@ func (s *Store) SetPolicy(ctx context.Context, key PolicyKey, f domain.PolicyFie
 	if f.VerifyStable != nil {
 		changes[domain.FieldVerifyStable] = *f.VerifyStable
 	}
+	if f.TagPattern != nil {
+		changes[domain.FieldTagPattern] = *f.TagPattern
+	}
 	if len(changes) == 0 {
 		return errors.New("no policy fields given")
 	}
@@ -136,7 +144,8 @@ func (s *Store) SetPolicy(ctx context.Context, key PolicyKey, f domain.PolicyFie
 // so it inherits again. At the global level it restores the built-in default.
 // It reports whether anything was set before.
 func (s *Store) ClearPolicy(ctx context.Context, key PolicyKey, field string, by Actor, at time.Time) (bool, error) {
-	fields := []string{domain.FieldMode, domain.FieldTagTrack, domain.FieldAutoRollback, domain.FieldVerifyTimeout, domain.FieldVerifyStable}
+	fields := []string{domain.FieldMode, domain.FieldTagTrack, domain.FieldAutoRollback, domain.FieldVerifyTimeout, domain.FieldVerifyStable,
+		domain.FieldTagPattern}
 	if field != "" {
 		if _, ok := policyColumn[field]; !ok {
 			return false, fmt.Errorf("unknown policy field %q", field)

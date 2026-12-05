@@ -29,6 +29,7 @@ const (
 	FieldAutoRollback  = "auto_rollback"
 	FieldVerifyTimeout = "verify_timeout_seconds"
 	FieldVerifyStable  = "verify_stable_seconds"
+	FieldTagPattern    = "tag_pattern" // a regular expression with a version group
 )
 
 // Sources reported for fields not set by any policy row.
@@ -45,6 +46,7 @@ type PolicyFields struct {
 	AutoRollback  *bool
 	VerifyTimeout *int
 	VerifyStable  *int
+	TagPattern    *string // "" set at a level clears an inherited pattern
 }
 
 // PolicyLevel is the policy row (possibly empty) at one level.
@@ -60,6 +62,7 @@ type EffectivePolicy struct {
 	AutoRollback  bool
 	VerifyTimeout int
 	VerifyStable  int
+	TagPattern    string // "" for none
 	Source        map[string]string
 }
 
@@ -72,7 +75,7 @@ func ResolvePolicy(chain []PolicyLevel, labelIgnore bool) EffectivePolicy {
 		Mode: ModeManual, TagTrack: TrackAny, VerifyTimeout: 120, VerifyStable: 30,
 		Source: map[string]string{
 			FieldMode: SourceDefault, FieldTagTrack: SourceDefault, FieldAutoRollback: SourceFromMode,
-			FieldVerifyTimeout: SourceDefault, FieldVerifyStable: SourceDefault,
+			FieldVerifyTimeout: SourceDefault, FieldVerifyStable: SourceDefault, FieldTagPattern: SourceDefault,
 		},
 	}
 	var autoRollback *bool
@@ -92,6 +95,9 @@ func ResolvePolicy(chain []PolicyLevel, labelIgnore bool) EffectivePolicy {
 		}
 		if f.VerifyStable != nil {
 			e.VerifyStable, e.Source[FieldVerifyStable] = *f.VerifyStable, l.Level
+		}
+		if f.TagPattern != nil {
+			e.TagPattern, e.Source[FieldTagPattern] = *f.TagPattern, l.Level
 		}
 	}
 	if labelIgnore {
@@ -128,8 +134,10 @@ type Tracking struct {
 	Digests    []string // running digests for Repository, e.g. sha256:…
 }
 
-// ClassifyTracking decides how a container is tracked.
-func ClassifyTracking(imageRef string, repoDigests []string, ignored bool) Tracking {
+// ClassifyTracking decides how a container is tracked. A tag
+// its tag_pattern matches is a version tag; one it doesn't match falls
+// back to the usual rules.
+func ClassifyTracking(imageRef string, repoDigests []string, ignored bool, pattern TagPattern) Tracking {
 	if ignored {
 		return Tracking{Mode: TrackingUntracked, Reason: "ignored by policy"}
 	}
@@ -148,7 +156,9 @@ func ClassifyTracking(imageRef string, repoDigests []string, ignored bool) Track
 		t.Mode, t.Reason = TrackingUntracked, "image has no registry digest (built or loaded locally)"
 		return t
 	}
-	if _, ok := ParseVersionTag(t.Tag); ok {
+	if _, ok := pattern.Parse(t.Tag); ok {
+		t.Mode = TrackingVersion
+	} else if _, ok := ParseVersionTag(t.Tag); ok {
 		t.Mode = TrackingVersion
 	} else {
 		t.Mode = TrackingDigest

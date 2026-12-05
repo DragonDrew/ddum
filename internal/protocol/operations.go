@@ -11,6 +11,7 @@ func PathEvents(operationID string) string {
 const (
 	CommandDeploy   = "deploy"
 	CommandRollback = "rollback"
+	CommandPurge    = "purge" // remove rollback images
 )
 
 // Operation states.
@@ -115,6 +116,9 @@ type DeployPayload struct {
 	Verify      VerifySettings `json:"verify"`
 	Targets     []DeployTarget `json:"targets"`
 	SelfUpdate  bool           `json:"self_update,omitempty"`
+	// AgentUpdate updates the agent that receives it, through a helper
+	// container. Its one target is the agent's own container.
+	AgentUpdate bool `json:"agent_update,omitempty"`
 }
 
 // ContainerOutcome reports one container's result.
@@ -142,6 +146,35 @@ type Result struct {
 	// RolledBack is set when the agent restored the snapshot itself after a
 	// failed bot self-update.
 	RolledBack bool `json:"rolled_back,omitempty"`
+	// Purge is a purge's outcome.
+	Purge *PurgeResult `json:"purge,omitempty"`
+}
+
+// PurgePayload is the payload of a purge command: the snapshots the
+// bot found can no longer be rolled back, on this agent's host.
+type PurgePayload struct {
+	OperationID string   `json:"operation_id"`
+	RunID       string   `json:"run_id"`
+	IssuedAt    string   `json:"issued_at"`
+	ExpiresAt   string   `json:"expires_at"`
+	SnapshotIDs []string `json:"snapshot_ids"`
+}
+
+// PurgeResult is what a purge removed. Purged lists the snapshots removed, and
+// Missing the ones the agent no longer had (pruned by its retention, or its
+// data lost): both are gone for good. BytesFreed is the drop in Docker's image
+// disk usage over the purge, never below zero; shared layers count once.
+type PurgeResult struct {
+	Purged        []string `json:"purged"`
+	Missing       []string `json:"missing,omitempty"`
+	PinsRemoved   int      `json:"pins_removed"`
+	TagsRemoved   int      `json:"tags_removed"`
+	ImagesRemoved int      `json:"images_removed"`
+	BytesFreed    int64    `json:"bytes_freed"`
+	// Kept names images left because something still uses them, for the log
+	// and the report: "nginx:1.25 (also tagged nginx:stable)". Images a
+	// container uses or a usable rollback pins are expected, so not listed.
+	Kept []string `json:"kept,omitempty"`
 }
 
 // RollbackPayload is the payload of a rollback command.

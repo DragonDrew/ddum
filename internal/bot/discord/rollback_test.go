@@ -48,7 +48,7 @@ func TestRollBackFromTheResultMessage(t *testing.T) {
 		t.Fatalf("Roll back button missing: %v", buttons(res.Message))
 	}
 	r := e.do(click(id, res.MessageID))
-	if !strings.Contains(text(r), "Roll back app?") || !hasRow(text(r), "web", "1.28", "1.27") {
+	if !strings.Contains(text(r), "Roll back app?") || !hasChange(text(r), "web", "1.28", "1.27") {
 		t.Fatalf("confirmation: %q", text(r))
 	}
 	ops, _ := e.db.Operations(context.Background(), store.OperationFilter{})

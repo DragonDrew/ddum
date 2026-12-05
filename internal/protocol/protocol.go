@@ -8,7 +8,7 @@ import "fmt"
 // Protocol versions.
 const (
 	Version             = 2
-	MinSupportedVersion = 1 // only approved agents with no key yet
+	MinSupportedVersion = 2 // protocol 1 ended in 0.14
 	MaxSupportedVersion = 2
 )
 

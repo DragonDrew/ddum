@@ -66,8 +66,8 @@ func TestOneMessagePerStackThenNoRepeat(t *testing.T) {
 		t.Fatalf("messages = %d, want one per stack", e.gw.SentCount())
 	}
 	msg := text(Response{Message: e.gw.Sent[0].Message})
-	if !hasRow(msg, "CONTAINER", "FROM", "TO") || !hasRow(msg, "web", "1.27", "1.28") {
-		t.Errorf("one state for every row, so no STATE column:\n%s", msg)
+	if !hasChange(msg, "web", "1.27", "1.28") {
+		t.Errorf("one state for every container, so no state word:\n%s", msg)
 	}
 	for _, want := range []string{"Updates for app", "Pending approval", "1 update"} {
 		if !strings.Contains(msg, want) {

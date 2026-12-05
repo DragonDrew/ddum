@@ -88,6 +88,8 @@ func queuedCard(op store.Operation, when string) Message {
 		title = iconRollback + " Rollback queued · "
 	case op.Payload.SelfUpdate:
 		title = iconBot + " Bot update queued · "
+	case op.Payload.AgentUpdate:
+		title = iconHost + " Agent update queued · "
 	}
 	by := "the policy engine " + iconBot
 	if op.InitiatorDiscordID != "" {
@@ -154,7 +156,7 @@ func (r *Router) updateApprove(ctx context.Context, it Interaction) Response {
 		return r.internalError("load container", err)
 	}
 	var offer string
-	if c.Self == protocol.SelfBot {
+	if isSelf(c) {
 		offer, err = r.Store.CreateSelfUpdateOffer(ctx, u, r.Now())
 	} else {
 		offer, err = r.Store.CreateOffer(ctx, "stack", u.StackID, []store.OfferItem{{UpdateID: u.ID, TargetDigest: u.TargetDigest}}, "command", r.Now())
@@ -175,7 +177,7 @@ func (r *Router) updateApprove(ctx context.Context, it Interaction) Response {
 	if u.ReleaseURL != "" {
 		e.Description += "\n[" + iconNotes + " Release notes](" + u.ReleaseURL + ")"
 	}
-	if c.Self == protocol.SelfBot {
+	if isSelf(c) {
 		return reply(Message{Embeds: []*discordgo.MessageEmbed{e}, Components: buttonRow(
 			button("Approve", "✅", discordgo.SuccessButton, customID(actSelfUpdate, offer)),
 			button("Cancel", "", discordgo.SecondaryButton, customID(actCancel)))})
@@ -298,6 +300,9 @@ func opColor(state string) int {
 // OperationFinished posts an operation's result and edits its stack's
 // update message.
 func (n *Notifier) OperationFinished(ctx context.Context, op store.Operation) {
+	if op.Kind == protocol.CommandPurge {
+		return // one report per purge run, once every host has finished
+	}
 	n.enqueue(ctx, func(ctx context.Context) {
 		n.showOperation(ctx, op, n.resultMessage(ctx, op))
 		n.refreshStack(ctx, op.ScopeID)
@@ -361,6 +366,12 @@ func operationTitle(op store.Operation) string {
 		verb = [2]string{iconBot, "Bot updated"}
 	case op.Payload.SelfUpdate:
 		verb[1] = strings.Replace(verb[1], "Deploy", "Bot update", 1)
+	case op.Payload.AgentUpdate && op.Outcome.Result != nil && op.Outcome.Result.RolledBack:
+		verb = [2]string{iconRollback, "Agent update failed, previous agent restored"}
+	case op.Payload.AgentUpdate && op.State == protocol.OpSucceeded:
+		verb = [2]string{iconHost, "Agent updated"}
+	case op.Payload.AgentUpdate:
+		verb[1] = strings.Replace(verb[1], "Deploy", "Agent update", 1)
 	}
 	return verb[0] + " " + verb[1] + " · " + escape(op.StackName)
 }
@@ -427,6 +438,14 @@ func operationEmbed(op store.Operation) *discordgo.MessageEmbed {
 			if store.ChangedNothing(op.State, op.Outcome.Code) {
 				next = "Nothing was changed. Fix the cause, then try again."
 			}
+		}
+		switch {
+		case op.Payload.AgentUpdate && op.Outcome.Result != nil && op.Outcome.Result.RolledBack:
+			next = "The previous agent is running again. Check why the new one failed, then approve the update again or wait for a newer one."
+		case op.Payload.AgentUpdate:
+			next = "Check the agent's stack and its image tag on that host; an agent update isn't rolled back from Discord."
+		case op.Payload.SelfUpdate && op.Outcome.Result != nil && op.Outcome.Result.RolledBack:
+			next = "The previous bot is running again. Check why the new one failed before approving it again."
 		}
 		e.Fields = append(e.Fields, field("Next", next, false))
 	}

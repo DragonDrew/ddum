@@ -150,42 +150,6 @@ func TestVerifyRequestUppercaseSignatureAccepted(t *testing.T) {
 	}
 }
 
-func TestVerifyResponse(t *testing.T) {
-	_, reqSig := signed(t)
-	respBody := []byte(`{"commands":[]}`)
-	respSig := SignResponse(testKey, reqSig, testNow.Unix(), respBody)
-	ts := strconv.FormatInt(testNow.Unix(), 10)
-
-	if err := VerifyResponse(testKey, reqSig, ts, respSig, respBody); err != nil {
-		t.Fatalf("valid response rejected: %v", err)
-	}
-	if err := VerifyResponse(testKey, reqSig, ts, respSig, []byte(`{"commands":[{}]}`)); !errors.Is(err, ErrBadSignature) {
-		t.Fatalf("tampered body: got %v, want ErrBadSignature", err)
-	}
-	if err := VerifyResponse(otherKey, reqSig, ts, respSig, respBody); !errors.Is(err, ErrBadSignature) {
-		t.Fatalf("wrong key: got %v, want ErrBadSignature", err)
-	}
-	if err := VerifyResponse(testKey, reqSig, "", respSig, respBody); !errors.Is(err, ErrMissingHeaders) {
-		t.Fatalf("missing timestamp: got %v, want ErrMissingHeaders", err)
-	}
-}
-
-// An old response replayed to a new request must not verify, because the
-// response signature is bound to the request signature.
-func TestVerifyResponseReplayRejected(t *testing.T) {
-	_, firstReqSig := signed(t)
-	respBody := []byte(`{"commands":[{"operation_id":"x"}]}`)
-	respSig := SignResponse(testKey, firstReqSig, testNow.Unix(), respBody)
-	ts := strconv.FormatInt(testNow.Unix(), 10)
-
-	later := testNow.Add(30 * time.Second)
-	secondReqSig := SignRequest(testKey, "POST", "/v1/agent/poll", later.Unix(), testAgent, testBody)
-
-	if err := VerifyResponse(testKey, secondReqSig, ts, respSig, respBody); !errors.Is(err, ErrBadSignature) {
-		t.Fatalf("replayed response: got %v, want ErrBadSignature", err)
-	}
-}
-
 // End to end over real HTTP: the client signs with URL.RequestURI(), the
 // server verifies with RequestURI, including a query string with escapes.
 func TestHTTPRoundTrip(t *testing.T) {
@@ -196,7 +160,6 @@ func TestHTTPRoundTrip(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
-		SignHTTPResponse(w.Header(), testKey, r.Header.Get(HeaderSignature), respBody, time.Now())
 		w.Write(respBody)
 	}))
 	defer srv.Close()
@@ -205,7 +168,7 @@ func TestHTTPRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reqSig := SignHTTPRequest(req, testKey, testAgent, testBody, time.Now())
+	SignHTTPRequest(req, testKey, testAgent, testBody, time.Now())
 	if got := req.Header.Get(HeaderProtocol); got != "1" {
 		t.Fatalf("protocol header = %q", got)
 	}
@@ -218,9 +181,6 @@ func TestHTTPRoundTrip(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d: %s", resp.StatusCode, body)
-	}
-	if err := VerifyHTTPResponse(resp, testKey, reqSig, body); err != nil {
-		t.Fatalf("response rejected: %v", err)
 	}
 }
 

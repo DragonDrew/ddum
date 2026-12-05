@@ -300,7 +300,7 @@ func TestBadSignatureAndProtocol(t *testing.T) {
 		})
 	}
 	resp, body := r.rawPoll(agentA, r.clock.Now(), func(q *http.Request) { q.Header.Set(protocol.HeaderProtocol, "3") })
-	if !bytes.Contains(body, []byte(`"supported":[1,2]`)) || resp.StatusCode != http.StatusUpgradeRequired {
+	if !bytes.Contains(body, []byte(`"supported":[2,2]`)) || resp.StatusCode != http.StatusUpgradeRequired {
 		t.Fatalf("426 body = %s", body)
 	}
 }

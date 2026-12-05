@@ -6,6 +6,8 @@
 //	ddum-agent healthcheck  exit 0 if the poll loop is alive
 //	ddum-agent gen-id       print a new UUIDv7 for AGENT_ID
 //	ddum-agent version      print the version
+//	ddum-agent agent-update <operation>
+//	                        the agent update helper; the agent starts it
 package main
 
 import (
@@ -48,6 +50,12 @@ func main() {
 		os.Exit(run())
 	case "healthcheck":
 		os.Exit(healthcheck())
+	case "agent-update":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: ddum-agent agent-update <operation>")
+			os.Exit(exitConfig)
+		}
+		os.Exit(agentUpdate(os.Args[2]))
 	case "gen-id":
 		fmt.Println(ids.V7{}.New())
 	case "version", "--version", "-v":
@@ -220,7 +228,8 @@ func capabilities(cfg *config.Config) []string {
 		caps = append(caps, protocol.CapProviderPortainer)
 	}
 	if cfg.HasProvider(config.ProviderCompose) || cfg.HasProvider(config.ProviderPortainer) {
-		caps = append(caps, protocol.CapActionDeploy, protocol.CapActionRollback, protocol.CapTagChangeEdit)
+		caps = append(caps, protocol.CapActionDeploy, protocol.CapActionRollback, protocol.CapActionPurge, protocol.CapActionAgentUpdate,
+			protocol.CapTagChangeEdit)
 	}
 	if cfg.HasProvider(config.ProviderDocker) {
 		caps = append(caps, protocol.CapProviderDocker)
@@ -239,5 +248,64 @@ func healthcheck() int {
 		fmt.Fprintln(os.Stderr, "ddum-agent healthcheck:", err)
 		return exitError
 	}
+	return exitOK
+}
+
+// agentUpdate is the agent update helper: a container the agent
+// starts from its own image, with its environment and volumes, to replace it.
+// It runs the deploy of the agent's own stack and writes the result into
+// DATA_DIR for the agent that comes up next to report.
+func agentUpdate(opID string) int {
+	cfg, err := config.Load(config.Hostname())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ddum-agent: invalid configuration:\n%v\n", err)
+		return exitConfig
+	}
+	log := logging.New(os.Stdout, cfg.Level, "agent-update").With("operation_id", opID)
+	if cfg.GHCRToken != "" {
+		dir := filepath.Join(os.TempDir(), "ddum-docker-config")
+		if err := executor.RegistryLogin(dir, filepath.Join(os.Getenv("HOME"), ".docker", "config.json"), cfg.GHCRToken); err != nil {
+			log.Error("write registry login for GHCR_TOKEN", "err", err)
+			return exitConfig
+		}
+		os.Setenv("DOCKER_CONFIG", dir)
+	}
+	// The agent records the handover just after starting this; give it time.
+	time.Sleep(2 * time.Second)
+	ctx := context.Background() // a stop signal must not cut a recreate short
+	engine, err := docker.New(cfg.DockerHost)
+	if err != nil {
+		log.Error("docker client", "err", err)
+		return exitError
+	}
+	defer engine.Close()
+	journal, err := executor.OpenJournal(cfg.DataDir)
+	if err != nil {
+		log.Error("open journal", "err", err)
+		return exitError
+	}
+	collector := &discovery.Collector{Engine: engine, Now: time.Now, Options: discovery.Options{
+		EnabledProviders: cfg.EnabledProviders, ComposeAllowedRoots: cfg.ComposeAllowedRoots, Files: discovery.OSFiles{}}}
+	x := &executor.Executor{
+		Journal: journal, Engine: engine, Runner: executor.ExecRunner{Binary: "docker"}, Files: discovery.OSFiles{},
+		AllowedRoots: cfg.ComposeAllowedRoots, DataDir: cfg.DataDir, Log: log, Now: time.Now, NewID: ids.V7{}.New,
+		RetentionCount: cfg.SnapshotRetentionCount, Helper: true,
+	}
+	if cfg.HasProvider(config.ProviderPortainer) {
+		pc, err := portainer.New(cfg.PortainerURL, cfg.PortainerToken, cfg.PortainerEndpointID, cfg.PortainerInsecureTLS, cfg.PortainerCAFile)
+		if err != nil {
+			log.Error("Portainer client", "err", err)
+			return exitConfig
+		}
+		collector.Portainer, x.Portainer = pc, pc
+	}
+	snap, err := collector.Collect(ctx)
+	if err != nil {
+		log.Error("discovery", "err", err)
+	}
+	x.Inventory = func() []protocol.Stack { return snap.Stacks }
+	log.Info("replacing the agent")
+	ev := x.RunAgentUpdate(ctx, opID)
+	log.Info("agent update finished", "result", ev.Type, "message", ev.Message)
 	return exitOK
 }

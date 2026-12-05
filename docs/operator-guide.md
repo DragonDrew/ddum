@@ -21,6 +21,7 @@ This guide covers running ddum after the [README quickstart](../README.md#setup)
 - [Secrets](#secrets)
 - [Labels](#labels)
 - [Scheduled deploys](#scheduled-deploys)
+- [Purging old images](#purging-old-images)
 - [Private registries](#private-registries)
 - [Updating ddum itself](#updating-ddum-itself)
 - [Backups and retention](#backups-and-retention)
@@ -168,7 +169,7 @@ On a host that Portainer manages, including one that runs only `portainer_agent`
 **Worth knowing:**
 - **No stack folders to mount:** Portainer keeps the stack files on its server, so the agent needs no stack folders. Mount a folder (at the same path) and set `COMPOSE_ALLOWED_ROOTS` only for plain Compose projects kept on that host.
 - **Variables are visible in Portainer:** Portainer stores the stack's variables and shows them to its admins.
-- **Upgrading the agent:** the agent never updates itself. To upgrade it, change the image tag in the stack in Portainer.
+- **Upgrading the agent:** from 0.14, approve its **🖥️ ddum agent update available** message in Discord (see [Updating ddum itself](#updating-ddum-itself)). An older agent is upgraded once by hand: change the image tag in the stack in Portainer.
 - **`portainer_agent` itself:** started with `docker run`, ddum lists it but never redeploys it, because it is not part of a stack. Either label it `ddum.protected=true` or `ddum.ignore=true` to silence its update notices, or run it as a plain Compose project so ddum can update it: see [Updating Portainer itself](#updating-portainer-itself).
 
 A host that registers stays `pending` and gets no commands until someone approves it. Each host's name is only a label; you can change it later with `/host rename`.
@@ -417,6 +418,16 @@ Labels are hints that ddum reads from your containers. Policies and groups are o
 - **Expiry:** if the agent is offline at that time, the deploy expires after `COMMAND_EXPIRY_MINUTES` (60), counted from the scheduled time, and its updates become pending again.
 - **Restarts:** scheduling survives restarts of the bot and agent. Maintenance mode does not pause a scheduled deploy, because it is a manual approval.
 
+## Purging old images
+
+Each deployment pins the images it replaced, so it can be rolled back. Once a later deployment or rollback on the same stack has started, the earlier one can't be rolled back any more, and its images only take up disk. A purge removes them.
+
+- **What goes:** the rollback pin, and the old image itself when no container (running or stopped) uses it and nothing else tags it. The deployment you could still roll back keeps everything.
+- **When:** weekly on Sunday at 03:00 in the bot's time zone (`TZ`), unless you change it. `/purge schedule` shows the schedule and its next runs, with menus for how often, which day and what time; **Set** saves it. `/purge schedule cron:` takes a five-field cron expression instead, or `off`.
+- **Now:** `/purge run` lists what would go on each host and asks first.
+- **The report:** each purge posts one message when every host has finished: per host, the snapshots, pins and images removed and the space freed, which is the drop in Docker's image disk usage, so shared layers count once. Hosts with nothing to remove, offline hosts (waited for up to 6 hours) and agents too old to purge are listed too.
+- **Agents:** purging needs ddum-agent 0.14 or later. Older agents are skipped and named in the report.
+
 ## Private registries
 
 The bot checks registries and needs registry credentials, and each agent needs them to pull. The agent runs in a container, so it doesn't see your host's Docker login unless you mount it.
@@ -457,11 +468,12 @@ Without the bot's login, the image shows as untracked ("not found in its registr
 ## Updating ddum itself
 
 - **The bot** is updated like any other container, but never automatically. Its update arrives as its own **🤖 ddum bot update available** message. Approving it asks for confirmation, because the bot restarts. The agent on its host deploys it. If the new bot does not come up healthy, the agent restores the previous one.
-- **Agents** are protected and never update themselves. Update them by hand: change the image tag in the agent's `compose.yaml` and run `docker compose up -d`.
+- **Agents** (0.14 and later) are updated from Discord too, never automatically. Each agent's update arrives as its own **🖥️ ddum agent update available** message; approving it asks for confirmation. The agent starts a short-lived helper container from its own image, which replaces the agent, checks that the new one comes up healthy, and puts the old one back if it doesn't. Deploys on that host wait meanwhile, usually a minute or two. Like the bot, an agent must run a published image pinned to a version, from a `compose.yaml` under its own `COMPOSE_ALLOWED_ROOTS` or from a Portainer stack. `ddum.protected=true` on the agent keeps it manual.
+- **Agents before 0.14** can't update themselves: change the image tag in the agent's `compose.yaml` and run `docker compose up -d`, or edit its Portainer stack.
 
 For the bot to be updatable, its `compose.yaml` must be under one of its agent's `COMPOSE_ALLOWED_ROOTS`, and it must run a published image pinned to a version (`ghcr.io/dragondrew/ddum-bot:0.11.0`, not `latest`). ddum can't see updates for an image you built locally.
 
-**Upgrading across releases:** update the bot first, then each agent. Read the [changelog](../CHANGELOG.md) first, for anything a release needs from you. Each release is signed: the [release workflow](../.github/workflows/release.yml) has the command to check a signature.
+**Upgrading across releases:** update the bot first, then each agent (from its Discord message, once it runs 0.14 or later). Read the [changelog](../CHANGELOG.md) first, for anything a release needs from you. Each release is signed: the [release workflow](../.github/workflows/release.yml) has the command to check a signature.
 
 ## Backups and retention
 
@@ -500,7 +512,7 @@ Agents keep their key, journal and rollback snapshots in `ddum-agent-data`. Thos
 
 - **Kept forever:** audit events, operations, updates, desired states, and snoozes.
 - **Deleted after 180 days:** the step-by-step events of an operation. A daily job removes them; the operation itself and its outcome stay.
-- **On the agents:** the agent's journal is kept for 7 days. Rollback snapshots are kept for the last 3 deployments of each stack (`SNAPSHOT_RETENTION_COUNT`).
+- **On the agents:** the agent's journal is kept for 7 days. Rollback snapshots are kept for the last 3 deployments of each stack (`SNAPSHOT_RETENTION_COUNT`), and a purge removes those that can no longer be used (see [Purging old images](#purging-old-images)).
 - **Never deleted:** hosts, stacks, and containers that disappear are marked missing or removed, so their history and policies survive if they come back.
 
 ## Renamed and moved stacks

@@ -84,6 +84,9 @@ func (r *Router) effectivePolicyMessage(ctx context.Context, t policyTarget, not
 		},
 		Footer: &discordgo.MessageEmbedFooter{Text: "Each field is inherited from the most specific level that sets it: global → host → stack → group → container."},
 	}
+	if e.TagPattern != "" {
+		emb.Fields = append(emb.Fields, field(domain.FieldTagPattern, code(e.TagPattern)+"\nset at: "+e.Source[domain.FieldTagPattern], false))
+	}
 	return reply(Message{Embeds: []*discordgo.MessageEmbed{emb}})
 }
 
@@ -126,8 +129,17 @@ func (r *Router) policySet(ctx context.Context, it Interaction) Response {
 		}
 		*o.dst = &n
 	}
+	if v, ok := it.Options[optTagPattern]; ok && v != "" {
+		if t.key.Level == domain.LevelGlobal {
+			return ephemeral("A tag pattern describes one image's tags, so set it on a container (or a stack or host), not globally.")
+		}
+		if _, err := domain.ParseTagPattern(v); err != nil {
+			return ephemeral("That tag pattern doesn't work: " + err.Error())
+		}
+		f.TagPattern = &v
+	}
 	if f == (domain.PolicyFields{}) {
-		return ephemeral("Give at least one field to set: mode, tag_track, auto_rollback, verify_timeout_seconds, or verify_stable_seconds.")
+		return ephemeral("Give at least one field to set: mode, tag_track, auto_rollback, verify_timeout_seconds, verify_stable_seconds, or tag_pattern.")
 	}
 	if err := r.Store.SetPolicy(ctx, t.key, f, r.actor(it), r.Now()); err != nil {
 		return r.internalError("set policy", err)

@@ -25,6 +25,8 @@ const (
 	optGroup          = "group"
 	optSource         = "source"
 	optInto           = "into"
+	optCron           = "cron"
+	optTagPattern     = "tag_pattern"
 )
 
 // Commands returns the slash commands registered at startup.
@@ -117,10 +119,18 @@ func Commands() []*discordgo.ApplicationCommand {
 				choices(optTagTrack, "Which version updates to offer", false, "pinned", "same-minor", "same-major", "any"),
 				flag(optAutoRollback, "Roll back automatically when a deployment fails"),
 				number(optVerifyTimeout, "Seconds to wait for a healthy container (10-1800)", 10, 1800),
-				number(optVerifyStable, "Seconds a container must stay up without a health check (0-600)", 0, 600)),
+				number(optVerifyStable, "Seconds a container must stay up without a health check (0-600)", 0, 600),
+				&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: optTagPattern,
+					Description: "Regex for unusual tags, with a version group: 14-vectorchord(?P<version>[0-9.]+)-.*", MaxLength: 200}),
 			sub("clear", "Clear policy fields at one level so they inherit again",
 				choices(optScope, "Level", true, scopeChoices...), pick(optTarget, "Host, stack, group, or container (not for global)", false),
-				choices(optField, "Only this field (default: all)", false, "mode", "tag_track", "auto_rollback", "verify_timeout_seconds", "verify_stable_seconds")),
+				choices(optField, "Only this field (default: all)", false, "mode", "tag_track", "auto_rollback", "verify_timeout_seconds", "verify_stable_seconds", "tag_pattern")),
+		),
+		cmd("purge", "Remove rollback images that can no longer be used",
+			sub("run", "Preview and remove them now (confirms first)"),
+			sub("schedule", "When purges run on their own",
+				&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: optCron,
+					Description: "A five-field cron expression, or off (default: the menus)", MaxLength: 100}),
 		),
 		cmd("maintenance", "Maintenance mode: pause update notifications",
 			sub("on", "Turn maintenance mode on"),

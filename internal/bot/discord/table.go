@@ -2,6 +2,7 @@ package discord
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -132,30 +133,92 @@ func fromTo(currentRef, targetRef string) (string, string) {
 	return from, to
 }
 
-var updateColumns = []column{{head: "CONTAINER", max: 16}, {head: "FROM", max: 10}, {head: "TO", max: 10}, {head: "STATE", max: 9}}
+// changeRow is one container in a change list: its name, the versions it moves
+// between, and a word for its state or result ("" to leave it out).
+type changeRow struct {
+	name, from, to, word string
+}
+
+// Change lists give each container two lines in a code block: its name (with
+// a state word when there is one), then "from → to" indented below. A version
+// gets the whole width of a phone instead of a narrow column, so versions that
+// differ only near the end, such as 3.1.0.5790 and 3.1.0.5813, stay apart.
+const (
+	maxChangeName    = 30
+	maxChangeVersion = 17 // two of these, the arrow and the indent fit 40 columns
+)
+
+// changeList renders changes in a code block of at most limit characters,
+// ending with "… and N more" when some had to be left out.
+func changeList(changes []changeRow, limit int) string {
+	width := 0
+	for _, c := range changes {
+		if c.word != "" {
+			width = max(width, utf8.RuneCountInString(cellText(c.name, maxChangeName)))
+		}
+	}
+	var out []string
+	used := len("```\n\n```") + 24 // room for the "more" line
+	shown := 0
+	for _, c := range changes {
+		name := cellText(c.name, maxChangeName)
+		if c.word != "" {
+			name += strings.Repeat(" ", width-utf8.RuneCountInString(name)) + "  " + cellText(c.word, 9)
+		}
+		entry := name + "\n  " + middleCut(cellText(c.from, 0), maxChangeVersion) + " → " + middleCut(cellText(c.to, 0), maxChangeVersion)
+		if used+len(entry)+1 > limit {
+			break
+		}
+		out = append(out, entry)
+		used += len(entry) + 1
+		shown++
+	}
+	if shown < len(changes) {
+		out = append(out, fmt.Sprintf("… and %d more", len(changes)-shown))
+	}
+	return "```\n" + strings.Join(out, "\n") + "\n```"
+}
+
+// middleCut shortens s to at most n runes by cutting out its middle, keeping
+// the start (the major version) and more of the end (where versions differ).
+func middleCut(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	head := (n - 1) / 3
+	return string(r[:head]) + "…" + string(r[len(r)-(n-1-head):])
+}
+
+// sameWord blanks every change's word when they are all the same: the card's
+// title already says it (all pending, all deployed).
+func sameWord(changes []changeRow, always ...string) []changeRow {
+	for _, c := range changes {
+		if c.word != changes[0].word {
+			return changes
+		}
+	}
+	if len(changes) > 0 && slices.Contains(always, changes[0].word) {
+		return changes
+	}
+	for i := range changes {
+		changes[i].word = ""
+	}
+	return changes
+}
 
 // updatesTable lists a scope's updates.
 func updatesTable(v scopeView, limit int) string {
-	var rows [][]string
+	var changes []changeRow
 	for _, l := range v.Lines {
 		name := l.C.DisplayName
 		if v.Kind == "group" {
 			name += " (" + l.U.StackName + ")"
 		}
 		from, to := fromTo(l.U.CurrentRef, l.U.TargetRef)
-		rows = append(rows, []string{name, from, to, stateWord(l)})
+		changes = append(changes, changeRow{name, from, to, stateWord(l)})
 	}
-	states := map[string]bool{}
-	for _, r := range rows {
-		states[r[3]] = true
-	}
-	if len(states) == 1 {
-		for i := range rows {
-			rows[i] = rows[i][:3]
-		}
-		return table(updateColumns[:3], rows, limit)
-	}
-	return table(updateColumns, rows, limit)
+	return changeList(sameWord(changes), limit)
 }
 
 // lineNotes are the details a table cannot hold, one line each: why
@@ -245,18 +308,18 @@ func outcomeWord(op store.Operation, key string) string {
 	return "Queued"
 }
 
-var opColumnsTable = []column{{head: "CONTAINER", max: 16}, {head: "FROM", max: 10}, {head: "TO", max: 10}, {head: "RESULT", max: 9}}
-
-// operationTable lists an operation's containers with their result.
+// operationTable lists an operation's containers with their result. The
+// result shows only when they differ, or when none succeeded: a card whose
+// title says Deployed does not need OK on every line.
 func operationTable(op store.Operation, limit int) string {
-	var rows [][]string
+	var changes []changeRow
 	for _, t := range op.Payload.Targets {
 		for _, s := range t.Services {
 			from, to := fromTo(s.Current.ImageRef, s.Desired.ImageRef)
-			rows = append(rows, []string{s.IdentityKey, from, to, outcomeWord(op, s.IdentityKey)})
+			changes = append(changes, changeRow{s.IdentityKey, from, to, outcomeWord(op, s.IdentityKey)})
 		}
 	}
-	return table(opColumnsTable, rows, limit)
+	return changeList(sameWord(changes, "Failed", "Skipped"), limit)
 }
 
 // opIcon is an operation's state as one icon, for lists.

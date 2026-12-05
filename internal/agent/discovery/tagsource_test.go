@@ -108,11 +108,38 @@ services:
   e:
     image: *shared
 `}, "")
-	want(t, got, "a", false, TagSourceImage, "", TagReasonSharedAnchor)
-	want(t, got, "b", false, TagSourceImage, "", TagReasonSharedAnchor)
+	// A shared anchor is editable, once, by a deploy that moves every service
+	// using it to the same tag.
+	want(t, got, "a", true, TagSourceImage, "", "")
 	want(t, got, "c", true, TagSourceImage, "", "") // anchored but used once
-	want(t, got, "d", false, TagSourceImage, "", TagReasonSharedAnchor)
-	want(t, got, "e", false, TagSourceImage, "", TagReasonSharedAnchor)
+	want(t, got, "d", true, TagSourceImage, "", "")
+	for svc, partners := range map[string]string{"a": "b", "b": "a", "d": "e", "e": "d", "c": ""} {
+		if g := strings.Join(got[svc].SharedWith, ","); g != partners {
+			t.Errorf("%s shares with %q, want %q", svc, g, partners)
+		}
+	}
+}
+
+// Services whose image tag is the same variable share it and change together;
+// one that uses the variable for anything else blocks the change.
+func TestTagSourceSharedAsTagOnly(t *testing.T) {
+	got := classifyOne(t, []string{`
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+  ml:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
+  db:
+    image: postgres:16
+`}, "IMMICH_VERSION=v1.140.1\n")
+	want(t, got, "server", true, TagSourceEnvFile, "IMMICH_VERSION", "")
+	want(t, got, "ml", true, TagSourceEnvFile, "IMMICH_VERSION", "")
+	if s, m := strings.Join(got["server"].SharedWith, ","), strings.Join(got["ml"].SharedWith, ","); s != "ml" || m != "server" {
+		t.Errorf("shared with: server %q, ml %q", s, m)
+	}
+	if len(got["db"].SharedWith) != 0 {
+		t.Error("db shares nothing")
+	}
 }
 
 func TestTagSourceOverrideFiles(t *testing.T) {

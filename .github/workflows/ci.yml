@@ -1,12 +1,16 @@
 name: ci
 
 # Actions minutes are free on the public repo (DragonDrew/ddum) and billed on this private one, which shares this
-# file through scripts/public-copy.sh. So the public repo runs every job on every event, and the private repo runs:
-#   a branch push      -> test (lint, race tests, build, vuln: a few minutes)
-#   a pull request     -> e2e (the branch push already ran test)
-#   a manual run       -> test and e2e
-#   the weekly schedule -> nothing (the public repo runs it)
-# The public release workflow runs make check and make e2e before it publishes. Tags and docs-only pushes skip ci.
+# file through scripts/public-copy.sh. Every change reaches the public repo before it is released, and the public
+# release workflow checks it again before anything is published, so the private repo only gives quick feedback:
+#
+#   private, a branch push  -> unit: lint and the plain tests (about a minute)
+#   private, a manual run   -> unit, full and e2e (to try a risky change before it goes public)
+#   private, pull request   -> nothing (the branch push already ran unit)
+#   private, the schedule   -> nothing
+#   public, every event     -> full (lint, race tests, Linux builds, govulncheck), e2e, e2e-arm64
+#
+# Tags and docs-only pushes skip ci: the release workflow runs its own checks on a tag.
 on:
   push:
     # Branches only: with no tags filter, tag pushes don't run ci (the release workflow checks those). A tags-ignore
@@ -27,8 +31,19 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+  unit:
+    if: github.repository != 'DragonDrew/ddum' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make lint
+      - run: make test
+
+  full:
+    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +56,7 @@ jobs:
       - run: make vuln
 
   e2e:
-    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'DragonDrew/ddum' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

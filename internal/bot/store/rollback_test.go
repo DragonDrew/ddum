@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/DragonDrew/ddum/internal/protocol"
@@ -149,7 +150,7 @@ func TestSelfUpdateOffers(t *testing.T) {
 
 	// In a stack offer the bot is left out.
 	var nothing *NothingError
-	if _, err := e.approve(t, e.offer(t, "web")); !errors.As(err, &nothing) || nothing.Skipped[0].Reason != "the ddum bot is updated from its own message" {
+	if _, err := e.approve(t, e.offer(t, "web")); !errors.As(err, &nothing) || nothing.Skipped[0].Reason != "the ddum bot and agents are updated from their own message" {
 		t.Fatalf("stack offer with the bot: %v", err)
 	}
 	u, _ := e.s.GetUpdate(bgCtx, e.ups["web"].ID, t0)
@@ -164,6 +165,30 @@ func TestSelfUpdateOffers(t *testing.T) {
 	res, err := e.approve(t, offer)
 	if err != nil || !res.Operation.Payload.SelfUpdate || len(res.Operation.Payload.Targets[0].Services) != 1 {
 		t.Fatalf("self-update: %+v %v", res.Operation.Payload, err)
+	}
+}
+
+// An agent's update is offered on its own, like the bot's, and needs an agent
+// that can update itself.
+func TestAgentUpdateOffers(t *testing.T) {
+	e := newOpEnv(t)
+	e.s.RecordPoll(bgCtx, Poll{AgentID: agentA, HostName: "h", PollInterval: 15, Capabilities: rollbackCaps, Docker: amd64, At: t0})
+	mustExec(t, e.s, `UPDATE containers SET self_role = 'agent', protected = 1 WHERE id = ?`, e.ups["web"].ContainerID)
+	u, _ := e.s.GetUpdate(bgCtx, e.ups["web"].ID, t0)
+	offer, _ := e.s.CreateSelfUpdateOffer(bgCtx, u, t0)
+	var nothing *NothingError
+	if _, err := e.approve(t, offer); !errors.As(err, &nothing) || !strings.Contains(nothing.Skipped[0].Reason, "can't update itself yet") {
+		t.Fatalf("an older agent: %v", err)
+	}
+	e.s.RecordPoll(bgCtx, Poll{AgentID: agentA, HostName: "h", PollInterval: 15,
+		Capabilities: append(append([]string{}, rollbackCaps...), protocol.CapActionAgentUpdate), Docker: amd64, At: t0})
+	offer, _ = e.s.CreateSelfUpdateOffer(bgCtx, u, t0)
+	res, err := e.approve(t, offer)
+	if err != nil || !res.Operation.Payload.AgentUpdate || res.Operation.Payload.SelfUpdate || res.Operation.Payload.Verify.TimeoutSeconds < 180 {
+		t.Fatalf("agent update: %+v %v", res.Operation.Payload, err)
+	}
+	if err := e.s.CanRollBack(bgCtx, res.Operation.ID); err == nil {
+		t.Error("an agent update can't be rolled back from Discord")
 	}
 }
 

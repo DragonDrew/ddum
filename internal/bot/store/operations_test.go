@@ -25,7 +25,12 @@ type opEnv struct {
 
 func newOpEnv(t *testing.T) *opEnv {
 	t.Helper()
-	s := openTest(t)
+	return setupOpEnv(t, openTest(t))
+}
+
+// setupOpEnv builds the opEnv in an open store.
+func setupOpEnv(t *testing.T, s *Store) *opEnv {
+	t.Helper()
 	res, err := s.RecordPoll(bgCtx, Poll{AgentID: agentA, HostName: "h", PollInterval: 15, Capabilities: deployCaps, Docker: amd64, At: t0})
 	if err != nil {
 		t.Fatal(err)

@@ -129,8 +129,7 @@ type request struct {
 
 // answer is how replies to one verified request are signed.
 type answer struct {
-	legacy bool   // protocol 1, for an approved agent with no key yet
-	bound  string // the request signature the response is bound to
+	bound string // the request signature the response is bound to
 }
 
 // reply is what a handler returns: a status and a JSON value.
@@ -178,18 +177,18 @@ func (s *Server) signed(limit int64, h func(context.Context, request) reply) htt
 		}
 
 		version, verr := strconv.Atoi(r.Header.Get(protocol.HeaderProtocol))
-		var an answer
-		var publicKey string
-		if verr == nil && version == 1 {
-			var done bool
-			if an, done = s.verifyLegacy(w, r, state, body, now); done {
-				return
-			}
-		} else {
-			var done bool
-			if an, publicKey, done = s.verifyAgent(w, r, state, body, now); done {
-				return
-			}
+		if verr == nil && version < protocol.MinSupportedVersion {
+			// Protocol 1 ended in 0.14: it can't be verified any more,
+			// so the answer is unsigned, and the agent logs it as such.
+			writePlain(w, reply{http.StatusUpgradeRequired, protocol.ErrorResponse{Error: protocol.ErrorBody{
+				Code: protocol.CodeProtocolUnsupported, Message: "protocol 1 is no longer accepted; update the agent",
+				Supported: []int{protocol.MinSupportedVersion, protocol.MaxSupportedVersion},
+			}}})
+			return
+		}
+		an, publicKey, done := s.verifyAgent(w, r, state, body, now)
+		if done {
+			return
 		}
 
 		// Protocol version: header, and body field when present.
@@ -266,41 +265,6 @@ func (s *Server) verifyAgent(w http.ResponseWriter, r *http.Request, state store
 		publicKey = offered
 	}
 	return an, publicKey, false
-}
-
-// verifyLegacy checks a protocol 1 request. Only an approved agent with no key
-// yet may use it, so that upgrading the bot does not cut off agents waiting to
-// be upgraded by hand. Nothing new can register this way, and an agent that has
-// presented a key can never fall back.
-func (s *Server) verifyLegacy(w http.ResponseWriter, r *http.Request, state store.AgentKeyState, body []byte, now time.Time) (answer, bool) {
-	an := answer{legacy: true, bound: r.Header.Get(protocol.HeaderSignature)}
-	if err := protocol.VerifyHTTPRequest(r, s.key, body, now); err != nil {
-		var skew *protocol.ClockSkewError
-		if errors.As(err, &skew) {
-			s.clockSkew(r.Context(), r.Header.Get(protocol.HeaderAgentID), body, skew.Skew)
-			s.write(w, r, an, reply{http.StatusUnauthorized, protocol.ErrorResponse{Error: protocol.ErrorBody{
-				Code: protocol.CodeClockSkew, Message: err.Error(), ServerTime: now.UTC().Format(time.RFC3339),
-			}}})
-			return an, true
-		}
-		s.refuse(w, r, err)
-		return an, true
-	}
-	if state.Public != "" || !state.Approved {
-		s.write(w, r, an, reply{http.StatusUpgradeRequired, protocol.ErrorResponse{Error: protocol.ErrorBody{
-			Code: protocol.CodeProtocolUnsupported, Message: "protocol 1 is only accepted from approved agents without a key",
-			Supported: []int{protocol.Version, protocol.MaxSupportedVersion},
-		}}})
-		return an, true
-	}
-	// Protocol 1 has no nonce: its signature (over the timestamp and body)
-	// stands in for one, so a captured request can't be sent again within
-	// the clock window.
-	if !s.freshNonce(r.Header.Get(protocol.HeaderAgentID), "v1 "+r.Header.Get(protocol.HeaderSignature), now) {
-		s.refuse(w, r, errors.New("this protocol 1 request was already received"))
-		return an, true
-	}
-	return an, false
 }
 
 // freshNonce remembers a nonce for as long as its request's timestamp could be
@@ -387,17 +351,13 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, an answer, rep re
 		enc.Encode(rep.body)
 	}
 	out := buf.Bytes()
-	if an.legacy {
-		protocol.SignHTTPResponse(w.Header(), s.key, an.bound, out, s.now())
-	} else {
-		priv, err := s.db.BotSigningKey(r.Context())
-		if err != nil {
-			s.log.Error("read the bot's key", "err", err)
-			writePlain(w, errReply(http.StatusInternalServerError, protocol.CodeInternal, ""))
-			return
-		}
-		protocol.SignHTTPResponseV2(w.Header(), priv, s.key, an.bound, rep.status, out, s.now())
+	priv, err := s.db.BotSigningKey(r.Context())
+	if err != nil {
+		s.log.Error("read the bot's key", "err", err)
+		writePlain(w, errReply(http.StatusInternalServerError, protocol.CodeInternal, ""))
+		return
 	}
+	protocol.SignHTTPResponseV2(w.Header(), priv, s.key, an.bound, rep.status, out, s.now())
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(rep.status)
 	w.Write(out)

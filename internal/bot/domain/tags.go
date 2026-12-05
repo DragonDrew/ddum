@@ -2,6 +2,8 @@ package domain
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,7 +207,11 @@ func satisfiesTrack(cur, cand VersionTag, track string) bool {
 // alone offered ls329 to ls1 forever and never offered ls2 to ls329.
 // A tag missing from the list falls back to the counter.
 func SelectVersion(current string, tags []string, track string, pushOrdered bool) (string, bool) {
-	cur, ok := ParseVersionTag(current)
+	return selectVersion(ParseVersionTag, current, tags, track, pushOrdered)
+}
+
+func selectVersion(parse func(string) (VersionTag, bool), current string, tags []string, track string, pushOrdered bool) (string, bool) {
+	cur, ok := parse(current)
 	if !ok || track == TrackPinned {
 		return "", false
 	}
@@ -231,7 +237,7 @@ func SelectVersion(current string, tags []string, track string, pushOrdered bool
 	var best VersionTag
 	found := false
 	for _, t := range tags {
-		cand, ok := ParseVersionTag(t)
+		cand, ok := parse(t)
 		if !ok || !cur.comparable(cand) {
 			continue
 		}
@@ -246,4 +252,73 @@ func SelectVersion(current string, tags []string, track string, pushOrdered bool
 		}
 	}
 	return best.Raw, found
+}
+
+// TagPattern is a container's tag_pattern: a regular expression over
+// the whole tag with a group named version, for tags the rules above can't
+// follow, such as immich's 14-vectorchord0.4.3-pgvectors0.2.0. The version
+// group is read as a version (numbers, then an optional build counter) and
+// tags are compared by it alone; the rest of the tag must match the pattern,
+// so the pattern decides what may change and what is fixed.
+type TagPattern struct {
+	re  *regexp.Regexp
+	src string
+}
+
+// MaxTagPattern is the longest tag_pattern accepted.
+const MaxTagPattern = 200
+
+// ParseTagPattern compiles a tag_pattern. It is anchored to the whole tag, and
+// must have exactly one group named version. "" is no pattern.
+func ParseTagPattern(s string) (TagPattern, error) {
+	if s == "" {
+		return TagPattern{}, nil
+	}
+	if len(s) > MaxTagPattern {
+		return TagPattern{}, fmt.Errorf("a tag pattern is at most %d characters", MaxTagPattern)
+	}
+	re, err := regexp.Compile(`^(?:` + s + `)$`)
+	if err != nil {
+		return TagPattern{}, fmt.Errorf("the pattern does not compile: %w", err)
+	}
+	n := 0
+	for _, name := range re.SubexpNames() {
+		if name == "version" {
+			n++
+		}
+	}
+	if n != 1 {
+		return TagPattern{}, errors.New("the pattern needs one group named version, such as (?P<version>[0-9.]+)")
+	}
+	return TagPattern{re: re, src: s}, nil
+}
+
+// String is the pattern as written.
+func (p TagPattern) String() string { return p.src }
+
+// IsZero reports whether there is no pattern.
+func (p TagPattern) IsZero() bool { return p.re == nil }
+
+// Parse reads tag through the pattern: the version group, parsed as a version.
+// The result keeps the whole tag as Raw.
+func (p TagPattern) Parse(tag string) (VersionTag, bool) {
+	if p.re == nil {
+		return ParseVersionTag(tag)
+	}
+	m := p.re.FindStringSubmatch(tag)
+	if m == nil {
+		return VersionTag{}, false
+	}
+	v, ok := ParseVersionTag(m[p.re.SubexpIndex("version")])
+	if !ok || v.Prefix != "" && v.Prefix != "v" {
+		return VersionTag{}, false
+	}
+	v.Raw = tag
+	return v, true
+}
+
+// SelectVersionWith is SelectVersion through a tag pattern. With no pattern it
+// is SelectVersion.
+func SelectVersionWith(p TagPattern, current string, tags []string, track string, pushOrdered bool) (string, bool) {
+	return selectVersion(p.Parse, current, tags, track, pushOrdered)
 }

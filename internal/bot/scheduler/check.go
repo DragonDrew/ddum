@@ -243,7 +243,11 @@ func (c *Checker) check(ctx context.Context, scope Scope, freshTags bool) (Check
 			continue
 		}
 		eff := domain.ResolvePolicy(store.Chain(policies, ctr.HostID, ctr.StackID, ctr.GroupID, ctr.ID), domain.LabelIgnore(ctr.DdumLabels))
-		tr := domain.ClassifyTracking(ctr.ImageRef, ctr.RunningDigests, eff.Mode == domain.ModeIgnore)
+		pattern, err := domain.ParseTagPattern(eff.TagPattern)
+		if err != nil { // checked when set; a bad one is ignored, not fatal
+			c.Log.Warn("tag_pattern does not parse; using the usual rules", "container_id", ctr.ID, "err", err)
+		}
+		tr := domain.ClassifyTracking(ctr.ImageRef, ctr.RunningDigests, eff.Mode == domain.ModeIgnore, pattern)
 		if tr.Mode == domain.TrackingUntracked {
 			res.Untracked++
 			c.setTracking(ctx, ctr.ID, tr.Mode, tr.Reason, "")
@@ -257,8 +261,8 @@ func (c *Checker) check(ctx context.Context, scope Scope, freshTags bool) (Check
 			continue
 		}
 		res.Checked++
-		t := tracked{ctr: ctr, tr: tr, track: eff.TagTrack}
-		det, err := c.detect(ctx, cy, ctr, tr, eff.TagTrack)
+		t := tracked{ctr: ctr, tr: tr, track: eff.TagTrack, pattern: pattern}
+		det, err := c.detect(ctx, cy, ctr, tr, eff.TagTrack, pattern)
 		var rl *registry.RateLimitError
 		if errors.As(err, &rl) {
 			t.err = err
@@ -348,10 +352,11 @@ func (c *Checker) reportFailingChecks(ctx context.Context) {
 // tracked is a container with a tracked image, and the error of its check
 // while it waits for a rate limit to pass.
 type tracked struct {
-	ctr   store.Container
-	tr    domain.Tracking
-	track string
-	err   error
+	ctr     store.Container
+	tr      domain.Tracking
+	track   string
+	pattern domain.TagPattern
+	err     error
 }
 
 // record stores the outcome of one container's check: the failure when err
@@ -433,7 +438,7 @@ func (c *Checker) retryLimited(ctx context.Context, cy *cycle, res *CheckResult,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		det, err := c.detect(ctx, cy, t.ctr, t.tr, t.track)
+		det, err := c.detect(ctx, cy, t.ctr, t.tr, t.track, t.pattern)
 		if err := c.record(ctx, res, changed, t, det, err); err != nil {
 			return err
 		}
@@ -551,8 +556,8 @@ func (c *Checker) runsOn(ctx context.Context, repo, digest string, ctr store.Con
 
 // noteNewerOutsideTrack records the newest version the container's tag_track
 // leaves out, which otherwise nothing would mention.
-func (c *Checker) noteNewerOutsideTrack(ctx context.Context, ctr store.Container, tag, best string, tags []string, pushOrdered bool) {
-	newest, _ := domain.SelectVersion(tag, tags, domain.TrackAny, pushOrdered)
+func (c *Checker) noteNewerOutsideTrack(ctx context.Context, ctr store.Container, p domain.TagPattern, tag, best string, tags []string, pushOrdered bool) {
+	newest, _ := domain.SelectVersionWith(p, tag, tags, domain.TrackAny, pushOrdered)
 	if newest == best {
 		newest = ""
 	}
@@ -565,7 +570,7 @@ func (c *Checker) noteNewerOutsideTrack(ctx context.Context, ctr store.Container
 
 // detect applies the detection algorithm to one container. It returns nil
 // when the container is up to date.
-func (c *Checker) detect(ctx context.Context, cy *cycle, ctr store.Container, tr domain.Tracking, track string) (*store.Detection, error) {
+func (c *Checker) detect(ctx context.Context, cy *cycle, ctr store.Container, tr domain.Tracking, track string, p domain.TagPattern) (*store.Detection, error) {
 	det := &store.Detection{
 		ContainerID: ctr.ID, StackID: ctr.StackID, HostID: ctr.HostID,
 		CurrentRef: ctr.ImageRef, CurrentDigest: tr.Digests[0],
@@ -576,8 +581,8 @@ func (c *Checker) detect(ctx context.Context, cy *cycle, ctr store.Container, tr
 			return nil, err
 		}
 		ordered := c.Registry.PushOrdered(tr.Repository)
-		best, ok := domain.SelectVersion(tr.Tag, tags, track, ordered)
-		c.noteNewerOutsideTrack(ctx, ctr, tr.Tag, best, tags, ordered)
+		best, ok := domain.SelectVersionWith(p, tr.Tag, tags, track, ordered)
+		c.noteNewerOutsideTrack(ctx, ctr, p, tr.Tag, best, tags, ordered)
 		for try := 0; ok && try < maxPlatformTries; try++ {
 			d, err := c.digest(ctx, cy, tr.Repository, best)
 			if err != nil {
@@ -595,7 +600,7 @@ func (c *Checker) detect(ctx context.Context, cy *cycle, ctr store.Container, tr
 			c.Log.Info("newest version has no build for this platform; trying the one before", "image", tr.Repository, "tag", best, "platform", ctr.Platform)
 			skip := best
 			tags = slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return t == skip })
-			best, ok = domain.SelectVersion(tr.Tag, tags, track, ordered)
+			best, ok = domain.SelectVersionWith(p, tr.Tag, tags, track, ordered)
 		}
 	}
 	// Digest tracking, and rebuilds of the current version tag (step 6).

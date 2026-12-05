@@ -126,6 +126,10 @@ type Executor struct {
 	PullTimeout    time.Duration
 	ComposeTimeout time.Duration
 
+	// Helper is set in the agent-update helper: it carries out one
+	// agent update and never writes the journal.
+	Helper bool
+
 	// selfRestores are interrupted bot self-updates to restore in Run: the
 	// inventory they need does not exist yet when Recover finds them.
 	selfRestores []*Entry
@@ -157,6 +161,11 @@ func (x *Executor) Recover() {
 	}
 	for _, e := range entries {
 		if e.State != JournalRunning {
+			continue
+		}
+		if e.HandedOver {
+			// An agent update: the helper reports it, through this agent.
+			x.Log.Info("waiting for the agent update helper", "operation_id", e.OperationID)
 			continue
 		}
 		x.Log.Warn("operation was interrupted by an agent restart", "operation_id", e.OperationID)
@@ -236,10 +245,14 @@ func (x *Executor) restoreSelfUpdates(ctx context.Context) {
 func (x *Executor) Run(ctx context.Context) {
 	x.init()
 	x.restoreSelfUpdates(ctx)
+	handovers := time.NewTicker(5 * time.Second)
+	defer handovers.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-handovers.C:
+			x.checkHandovers(ctx)
 		case id := <-x.queue:
 			x.current.Store(id)
 			x.execute(ctx, id)
@@ -288,6 +301,22 @@ func (x *Executor) Handle(cmds []protocol.Command) {
 
 // precheck rejects commands the agent will not run.
 func (x *Executor) precheck(cmd protocol.Command) (code, msg string) {
+	if cmd.Type == protocol.CommandPurge {
+		var p protocol.PurgePayload
+		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+			return protocol.FailUnsafe, "payload does not parse: " + err.Error()
+		}
+		if p.OperationID != cmd.OperationID {
+			return protocol.FailUnsafe, "payload operation ID does not match the command"
+		}
+		if exp, err := time.Parse(time.RFC3339, p.ExpiresAt); err == nil && x.Now().After(exp) {
+			return protocol.FailIneligible, "the operation expired before it reached the agent"
+		}
+		if err := checkPurge(p); err != nil {
+			return protocol.FailUnsafe, err.Error()
+		}
+		return "", ""
+	}
 	if cmd.Type == protocol.CommandRollback {
 		var p protocol.RollbackPayload
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
@@ -334,10 +363,16 @@ func (x *Executor) precheck(cmd protocol.Command) (code, msg string) {
 // Active returns the operations to report in the poll request.
 func (x *Executor) Active() []protocol.ActiveOperation {
 	x.init()
+	out := []protocol.ActiveOperation{}
 	if id, _ := x.current.Load().(string); id != "" {
-		return []protocol.ActiveOperation{{OperationID: id, State: protocol.OpRunning}}
+		out = append(out, protocol.ActiveOperation{OperationID: id, State: protocol.OpRunning})
 	}
-	return []protocol.ActiveOperation{}
+	// A handed-over agent update is still running, so the bot must not take
+	// it for lost while the helper works.
+	for _, id := range x.handedOver() {
+		out = append(out, protocol.ActiveOperation{OperationID: id, State: protocol.OpRunning})
+	}
+	return out
 }
 
 // Pending returns unacknowledged events per operation.
@@ -407,6 +442,11 @@ func (x *Executor) execute(ctx context.Context, id string) {
 	var selfUpdate bool
 	var verify protocol.VerifySettings
 	switch e.Type {
+	case protocol.CommandPurge:
+		var p protocol.PurgePayload
+		if err = json.Unmarshal(e.Payload, &p); err == nil {
+			result, err = x.purge(ctx, p, progress)
+		}
 	case protocol.CommandRollback:
 		var p protocol.RollbackPayload
 		if err = json.Unmarshal(e.Payload, &p); err == nil {
@@ -414,7 +454,13 @@ func (x *Executor) execute(ctx context.Context, id string) {
 		}
 	default:
 		var p protocol.DeployPayload
-		if err = json.Unmarshal(e.Payload, &p); err == nil {
+		if err = json.Unmarshal(e.Payload, &p); err == nil && p.AgentUpdate && !x.Helper {
+			// The helper replaces this agent and reports through the next one.
+			if err = x.handOver(ctx, id, p); err == nil {
+				progress(protocol.StepDeploying, "the update helper is replacing the agent")
+				return
+			}
+		} else if err == nil {
 			selfUpdate, verify = p.SelfUpdate, p.Verify
 			result, err = x.deploy(ctx, p, progress)
 		}

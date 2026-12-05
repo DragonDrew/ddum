@@ -118,9 +118,10 @@ type OperationFilter struct {
 	Limit   int
 }
 
-// Operations lists operations, newest first.
+// Operations lists deploys and rollbacks, newest first. Purges are reported
+// per run instead.
 func (s *Store) Operations(ctx context.Context, f OperationFilter) ([]Operation, error) {
-	q := `SELECT ` + opColumns + opFrom + ` WHERE 1=1`
+	q := `SELECT ` + opColumns + opFrom + ` WHERE o.kind <> 'purge'`
 	var args []any
 	if f.HostID != "" {
 		q += ` AND o.host_id = ?`
@@ -318,6 +319,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 
 		verify := protocol.VerifySettings{}
 		var chosen []Update
+		var chosenCtrs []Container
 		var services []protocol.ServiceChange
 		targets := map[string]*protocol.DeployTarget{}
 		var targetOrder []string
@@ -328,7 +330,13 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 				return err
 			}
 			eff := domain.ResolvePolicy(Chain(policies, c.HostID, c.StackID, c.GroupID, c.ID), domain.LabelIgnore(c.DdumLabels))
-			f := domain.UpdateFacts{Kind: u.Kind, Mode: eff.Mode, Snoozed: u.Snoozed(), Protected: c.Protected,
+			// An agent is protected only so ordinary deploys leave it alone; its
+			// own update replaces it, unless ddum.protected=true says no.
+			protected := c.Protected
+			if offer.selfUpdate && c.Self == protocol.SelfAgent && !strings.EqualFold(c.DdumLabels["ddum.protected"], "true") {
+				protected = false
+			}
+			f := domain.UpdateFacts{Kind: u.Kind, Mode: eff.Mode, Snoozed: u.Snoozed(), Protected: protected,
 				DeploySupported: c.StackDeploySupported, DeployReason: c.StackDeployReason,
 				HostApproved: c.HostApproval == domain.ApprovalApproved, HostOnline: c.HostConnectivity == domain.Online,
 				AutoFailed: u.AutoFailed}
@@ -363,11 +371,14 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 				skip = "snoozed"
 			case !isGroup && eff.Mode != wantMode && !(req.By.Kind == "user" && u.AutoFailed):
 				skip = "policy is " + eff.Mode
-			case (c.Self == protocol.SelfBot) != offer.selfUpdate:
-				// The bot is updated alone, from its own message, by a user.
-				skip = "the ddum bot is updated from its own message"
+			case (c.Self == protocol.SelfBot || c.Self == protocol.SelfAgent) != offer.selfUpdate:
+				// The bot and the agents are updated alone, from their own
+				// message, by a user.
+				skip = "the ddum bot and agents are updated from their own message"
 			case offer.selfUpdate && req.By.Kind != "user":
-				skip = "the bot is never updated automatically"
+				skip = "ddum itself is never updated automatically"
+			case offer.selfUpdate && c.Self == protocol.SelfAgent && !slices.Contains(host.Capabilities, protocol.CapActionAgentUpdate):
+				skip = "this agent can't update itself yet; update it by hand once (0.14 or later updates itself)"
 			case hold != "":
 				skip = hold
 			case u.Kind == "version" && !slices.Contains(host.Capabilities, protocol.CapTagChangeEdit):
@@ -413,6 +424,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			verify.TimeoutSeconds = max(verify.TimeoutSeconds, eff.VerifyTimeout)
 			verify.StableSeconds = max(verify.StableSeconds, eff.VerifyStable)
 			chosen = append(chosen, u)
+			chosenCtrs = append(chosenCtrs, c)
 			svc := protocol.ServiceChange{
 				ContainerID: c.ID, IdentityKey: c.IdentityKey,
 				Current: protocol.ImageState{ImageRef: u.CurrentRef, Digest: u.CurrentDigest},
@@ -420,6 +432,43 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			}
 			services = append(services, svc)
 			t.Services = append(t.Services, svc)
+		}
+		// Services sharing a tag variable or anchor go together, to one tag,
+		// or not at all; the agent refuses anything else.
+		if drop := sharedTagGaps(chosen, chosenCtrs); len(drop) > 0 {
+			var keptU []Update
+			var keptC []Container
+			targets, targetOrder, services = map[string]*protocol.DeployTarget{}, nil, nil
+			for i, u := range chosen {
+				if reason, gone := drop[i]; gone {
+					res.Skipped = append(res.Skipped, Skipped{Update: u, Reason: reason})
+					if isGroup {
+						memberWaits = true
+					}
+					continue
+				}
+				keptU = append(keptU, u)
+				keptC = append(keptC, chosenCtrs[i])
+				t := targets[u.StackID]
+				if t == nil {
+					st, err := scanStack(tx.QueryRowContext(ctx, `SELECT `+stackColumns+stackFrom+` WHERE s.id = ?`, u.StackID))
+					if err != nil {
+						return err
+					}
+					t = &protocol.DeployTarget{StackID: st.ID, StackFingerprint: st.Fingerprint}
+					targets[u.StackID] = t
+					targetOrder = append(targetOrder, u.StackID)
+				}
+				c := chosenCtrs[i]
+				svc := protocol.ServiceChange{
+					ContainerID: c.ID, IdentityKey: c.IdentityKey,
+					Current: protocol.ImageState{ImageRef: u.CurrentRef, Digest: u.CurrentDigest},
+					Desired: protocol.ImageState{ImageRef: desiredRef(u.TargetRef), Digest: u.TargetDigest},
+				}
+				services = append(services, svc)
+				t.Services = append(t.Services, svc)
+			}
+			chosen, chosenCtrs = keptU, keptC
 		}
 		if memberWaits {
 			for _, u := range chosen {
@@ -449,7 +498,13 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			IssuedAt: req.At.UTC().Format(time.RFC3339), ExpiresAt: expires.UTC().Format(time.RFC3339),
 			Verify:     verify,
 			Targets:    deployTargets(targets, targetOrder),
-			SelfUpdate: offer.selfUpdate,
+			SelfUpdate: offer.selfUpdate && chosenCtrs[0].Self == protocol.SelfBot,
+			// An agent update recreates the agent through a helper.
+			AgentUpdate: offer.selfUpdate && chosenCtrs[0].Self == protocol.SelfAgent,
+		}
+		if payload.AgentUpdate {
+			// The new agent is healthy only after its first poll and health check.
+			payload.Verify.TimeoutSeconds = max(payload.Verify.TimeoutSeconds, 180)
 		}
 		pj, _ := json.Marshal(payload)
 		now := FormatTime(req.At)
@@ -571,7 +626,7 @@ func getOfferTx(ctx context.Context, tx *sql.Tx, id string) (offerRow, error) {
 
 func policiesTx(ctx context.Context, tx *sql.Tx) (map[PolicyKey]domain.PolicyFields, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT scope_type, COALESCE(scope_id,''), mode, tag_track, auto_rollback,
-		verify_timeout_seconds, verify_stable_seconds FROM policies`)
+		verify_timeout_seconds, verify_stable_seconds, tag_pattern FROM policies`)
 	if err != nil {
 		return nil, err
 	}
@@ -1103,4 +1158,42 @@ func deployTargets(m map[string]*protocol.DeployTarget, order []string) []protoc
 		out = append(out, *m[id])
 	}
 	return out
+}
+
+// sharedTagGaps finds the chosen version updates whose container shares its
+// tag source with a container of the same stack that is not moving to
+// the same tag in this deploy. Dropping one can break another's set, so it
+// repeats until nothing changes. The result maps indexes into chosen to why.
+func sharedTagGaps(chosen []Update, ctrs []Container) map[int]string {
+	drop := map[int]string{}
+	for changed := true; changed; {
+		changed = false
+		moving := map[string]string{} // stack + identity key → target tag
+		for i, u := range chosen {
+			if _, gone := drop[i]; !gone && u.Kind == "version" {
+				moving[u.StackID+"/"+ctrs[i].IdentityKey] = imageTag(desiredRef(u.TargetRef))
+			}
+		}
+		for i, u := range chosen {
+			tc := ctrs[i].TagChange
+			if _, gone := drop[i]; gone || u.Kind != "version" || tc == nil || len(tc.SharedWith) == 0 {
+				continue
+			}
+			tag := imageTag(desiredRef(u.TargetRef))
+			for _, other := range tc.SharedWith {
+				if moving[u.StackID+"/"+other] == tag {
+					continue
+				}
+				source := "a shared YAML anchor"
+				if tc.Variable != "" {
+					source = tc.Variable
+				}
+				drop[i] = fmt.Sprintf("its tag comes from %s, which %s shares; they deploy together when both have an update to %s",
+					source, other, tag)
+				changed = true
+				break
+			}
+		}
+	}
+	return drop
 }

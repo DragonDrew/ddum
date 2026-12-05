@@ -36,8 +36,13 @@ type Entry struct {
 	Unacked     []protocol.Event `json:"unacked"`
 	SnapshotIDs []string         `json:"snapshot_ids,omitempty"`
 	Payload     json.RawMessage  `json:"payload,omitempty"`
-	CreatedAt   time.Time        `json:"created_at"`
-	FinishedAt  time.Time        `json:"finished_at,omitzero"`
+	// HandedOver: an agent update the update helper carries out. The
+	// agent that starts afterwards waits for the helper's result instead of
+	// reporting the operation as interrupted.
+	HandedOver bool      `json:"handed_over,omitempty"`
+	HelperID   string    `json:"helper_id,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 // Journal stores entries in DATA_DIR/journal/<operation_id>.json, written

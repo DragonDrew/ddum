@@ -123,6 +123,9 @@ mkdir -p "$RIG/stacks/ddum"
 # can update itself.
 docker tag ddum-bot:rig "$REGNAME/rig/ddum-bot:1.0.0"
 docker push -q "$REGNAME/rig/ddum-bot:1.0.0" >/dev/null
+# The agent too, so it can update itself through its helper.
+docker tag ddum-agent:rig "$REGNAME/rig/ddum-agent:1.0.0"
+docker push -q "$REGNAME/rig/ddum-agent:1.0.0" >/dev/null
 DDUM="$RIG/stacks/ddum/compose.yaml"
 cat >"$DDUM" <<EOF
 name: ddum-rig
@@ -146,7 +149,7 @@ services:
     volumes:
       - bot-data:/data
   agent:
-    image: ddum-agent:rig
+    image: $REGNAME/rig/ddum-agent:1.0.0
     network_mode: host
     depends_on:
       bot:
@@ -381,5 +384,48 @@ bot_image 1.2.0 'HEALTHCHECK --interval=2s --timeout=2s --start-period=0s --retr
 bot_runs "$BOT2"
 grep -q "rig/ddum-bot:1.1.0" "$DDUM" || fail "the bot's compose file was not restored"
 echo "ok: the agent restored the bot to $BOT2 on its own"
+
+# agent_image TAG HEALTHCHECK...: an agent image with a different digest.
+agent_image() {
+	local tag=$1
+	shift
+	printf 'FROM %s/rig/ddum-agent:1.0.0\nLABEL ddum.rig=1 rig.version=%s\n%s\n' "$REGNAME" "$tag" "$*" >"$RIG/images/Dockerfile"
+	docker build -q -t "$REGNAME/rig/ddum-agent:$tag" "$RIG/images" >/dev/null
+	docker push -q "$REGNAME/rig/ddum-agent:$tag" >/dev/null
+	docker image inspect --format '{{index .RepoDigests 0}}' "$REGNAME/rig/ddum-agent:$tag" | sed 's/.*@//'
+}
+agent_runs() { # DIGEST
+	local id img
+	id=$(docker compose -f "$DDUM" ps -q agent)
+	img=$(docker inspect --format '{{.Image}}' "$id")
+	docker image inspect --format '{{json .RepoDigests}}' "$img" | grep -q "$1" || fail "the agent does not run $1"
+}
+
+log "the agent updates itself through a helper container"
+AGENT2=$(agent_image 1.1.0 "")
+"$DRIVER" agentupdate ddum succeeded
+agent_runs "$AGENT2"
+grep -q "rig/ddum-agent:1.1.0" "$DDUM" || fail "the agent's compose file was not edited"
+[ -z "$(docker ps -aq --filter label=ddum.helper)" ] || fail "the helper container is still there"
+echo "ok: the agent runs $AGENT2"
+
+log "an agent update that fails verification is restored by the helper"
+agent_image 1.2.0 'HEALTHCHECK --interval=2s --timeout=2s --start-period=0s --retries=1 CMD ["/usr/local/bin/ddum-agent", "no-such-command"]' >/dev/null
+"$DRIVER" agentupdate ddum rolledback
+agent_runs "$AGENT2"
+grep -q "rig/ddum-agent:1.1.0" "$DDUM" || fail "the agent's compose file was not restored"
+echo "ok: the helper restored the agent to $AGENT2"
+
+log "purge removes rollback images that can no longer be used"
+images_size() { docker system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images"{print $2}'; }
+pins_before=$(docker images --format '{{.Repository}}' | grep -c '^ddum-rollback/' || true)
+size_before=$(images_size)
+"$DRIVER" purge | tee "$RIG/purge.txt"
+grep -q "Purge finished" "$RIG/purge.txt" || fail "no purge report"
+grep -Eq "[1-9][0-9]* pins? " "$RIG/purge.txt" || fail "the purge removed no pins"
+pins_after=$(docker images --format '{{.Repository}}' | grep -c '^ddum-rollback/' || true)
+[ "$pins_after" -lt "$pins_before" ] || fail "pins: $pins_before before, $pins_after after"
+"$DRIVER" cmd purge run | grep -q "Nothing to purge" || fail "a second purge found more"
+echo "ok: pins $pins_before -> $pins_after; image disk usage $size_before -> $(images_size)"
 
 log "E2E PASSED"

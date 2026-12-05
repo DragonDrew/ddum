@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -126,16 +128,28 @@ func LocateTagSources(files []SourceFile, envFiles []SourceFile) (map[string]pro
 				break
 			}
 			tc.Source, tc.Variable, tc.Supported = TagSourceEnvFile, variable, true
+			// Other services may share the variable only as their own image tag:
+			// then the tags change together. Any other use, such as an
+			// environment value, would change with it unseen.
 			for other, nodes := range serviceNodes {
-				if other != name && usesVariable(nodes, variable) {
-					tc.Supported, tc.Reason = false, TagReasonSharedVariable
+				if other == name || !usesVariable(nodes, variable) {
+					continue
+				}
+				if !tagVariable(sources, other, variable) {
+					tc.Supported, tc.Reason, tc.SharedWith = false, TagReasonSharedVariable, nil
 					break
 				}
+				tc.SharedWith = append(tc.SharedWith, other)
 			}
 		}
 		if tc.Supported && src.anchored && len(scalarUsers[src.scalar]) > 1 {
-			tc.Supported, tc.Reason = false, TagReasonSharedAnchor
+			for _, other := range scalarUsers[src.scalar] {
+				if other != name && !slices.Contains(tc.SharedWith, other) {
+					tc.SharedWith = append(tc.SharedWith, other)
+				}
+			}
 		}
+		sort.Strings(tc.SharedWith)
 		out[name] = tc
 		loc := TagLocation{File: files[src.file].Path, Line: src.scalar.Line, Column: src.scalar.Column, Value: src.scalar.Value}
 		if tc.Variable != "" {
@@ -291,4 +305,15 @@ func EnvFilePaths(ci *protocol.ComposeInfo) []string {
 		return ps
 	}
 	return []string{path.Join(ci.WorkingDir, ".env")}
+}
+
+// tagVariable reports whether service's image: value is exactly repo:${variable}
+// (with or without a default), so the variable is its tag and nothing more.
+func tagVariable(sources map[string]imageSource, service, variable string) bool {
+	src, ok := sources[service]
+	if !ok {
+		return false
+	}
+	m := envTemplateRE.FindStringSubmatch(src.scalar.Value)
+	return m != nil && m[2] == variable
 }

@@ -151,10 +151,10 @@ func loadScope(ctx context.Context, db *store.Store, stackID string, now time.Ti
 	if err != nil {
 		return scopeView{}, err
 	}
-	// The bot's own update is offered in a separate message.
+	// The bot's and the agent's own updates are offered in a separate message.
 	var kept []updateLine
 	for _, l := range lines {
-		if l.C.Self != protocol.SelfBot || l.State == domain.StateDeploying {
+		if !isSelf(l.C) || l.State == domain.StateDeploying {
 			kept = append(kept, l)
 		}
 	}
@@ -164,7 +164,7 @@ func loadScope(ctx context.Context, db *store.Store, stackID string, now time.Ti
 	// ones: they never make the stack Held.
 	var states []string
 	for _, l := range lines {
-		if l.C.Protected || l.C.Self == protocol.SelfBot {
+		if l.C.Protected || isSelf(l.C) {
 			continue
 		}
 		states = append(states, l.State)
@@ -297,4 +297,9 @@ func scopeOf(l updateLine) string {
 		return l.C.GroupID
 	}
 	return l.U.StackID
+}
+
+// isSelf reports whether a container is ddum's own: the bot or an agent.
+func isSelf(c store.Container) bool {
+	return c.Self == protocol.SelfBot || c.Self == protocol.SelfAgent
 }

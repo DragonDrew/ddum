@@ -78,39 +78,9 @@ func VerifyRequest(key []byte, method, pathWithQuery, agentID, timestampHeader, 
 	return nil
 }
 
-// CanonicalResponse builds the string that a response signature covers. It is
-// bound to the request signature so an old response cannot be replayed.
-func CanonicalResponse(requestSignature string, timestamp int64, body []byte) string {
-	return "DDUM1-RESP\n" +
-		strings.ToLower(requestSignature) + "\n" +
-		strconv.FormatInt(timestamp, 10) + "\n" +
-		bodyHash(body)
-}
-
-// SignResponse returns the hex signature for a response to the request that
-// carried requestSignature.
-func SignResponse(key []byte, requestSignature string, timestamp int64, body []byte) string {
-	return mac(key, CanonicalResponse(requestSignature, timestamp, body))
-}
-
-// VerifyResponse checks a response signature against the request it answers.
-func VerifyResponse(key []byte, requestSignature, timestampHeader, signatureHeader string, body []byte) error {
-	if timestampHeader == "" || signatureHeader == "" {
-		return ErrMissingHeaders
-	}
-	ts, err := strconv.ParseInt(timestampHeader, 10, 64)
-	if err != nil {
-		return ErrBadTimestamp
-	}
-	if !equalHex(SignResponse(key, requestSignature, ts, body), signatureHeader) {
-		return ErrBadSignature
-	}
-	return nil
-}
-
-// SignHTTPRequest sets the protocol headers on req. body must be the exact
-// bytes that will be sent. It returns the request signature, which the caller
-// needs to verify the response.
+// SignHTTPRequest signs req with the shared key alone: protocol 1's request
+// signature. Agents no longer use it; the end-to-end
+// rig's test API still does. body must be the exact bytes that will be sent.
 func SignHTTPRequest(req *http.Request, key []byte, agentID string, body []byte, now time.Time) string {
 	ts := now.Unix()
 	sig := SignRequest(key, req.Method, req.URL.RequestURI(), ts, agentID, body)
@@ -129,23 +99,6 @@ func VerifyHTTPRequest(req *http.Request, key []byte, body []byte, now time.Time
 		req.Header.Get(HeaderTimestamp),
 		req.Header.Get(HeaderSignature),
 		body, now)
-}
-
-// SignHTTPResponse sets the response signing headers. Call it before
-// WriteHeader, with the exact body that will be written.
-func SignHTTPResponse(h http.Header, key []byte, requestSignature string, body []byte, now time.Time) {
-	ts := now.Unix()
-	h.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
-	h.Set(HeaderSignature, SignResponse(key, requestSignature, ts, body))
-}
-
-// VerifyHTTPResponse verifies a response's signing headers. body must be the
-// exact bytes read from the response.
-func VerifyHTTPResponse(resp *http.Response, key []byte, requestSignature string, body []byte) error {
-	return VerifyResponse(key, requestSignature,
-		resp.Header.Get(HeaderTimestamp),
-		resp.Header.Get(HeaderSignature),
-		body)
 }
 
 func bodyHash(body []byte) string {

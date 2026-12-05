@@ -145,6 +145,10 @@ func (r *Router) command(ctx context.Context, it Interaction) Response {
 		return r.policySet(ctx, it)
 	case "policy clear":
 		return r.policyClear(ctx, it)
+	case "purge run":
+		return r.purgeRun(ctx)
+	case "purge schedule":
+		return r.purgeSchedule(ctx, it)
 	case "maintenance on", "maintenance off", "maintenance status":
 		return r.maintenance(ctx, it)
 	}
@@ -265,6 +269,12 @@ func (r *Router) component(ctx context.Context, it Interaction) Response {
 		return r.agentKeyDecision(ctx, it, arg(2), true)
 	case actKeyReject:
 		return r.agentKeyDecision(ctx, it, arg(2), false)
+	case actPurge:
+		return r.purgeConfirmed(ctx, it)
+	case actPurgeDraft:
+		return r.purgeDraftChanged(ctx, it, arg(2), arg(3), arg(4), arg(5))
+	case actPurgeSave:
+		return r.purgeSave(ctx, it, arg(2), arg(3), arg(4))
 	case actCancel:
 		return cancelledCard()
 	}

@@ -266,6 +266,9 @@ func (r *Router) containerShow(ctx context.Context, it Interaction) Response {
 			if tc.Variable != "" {
 				src += " (" + tc.Variable + ")"
 			}
+			if len(tc.SharedWith) > 0 {
+				src += ", shared with " + escape(strings.Join(tc.SharedWith, ", ")) + ": they deploy together, to one tag"
+			}
 		}
 		e.Fields = append(e.Fields, field("Tag changes", src, false))
 	}

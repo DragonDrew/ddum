@@ -160,6 +160,8 @@ func run() int {
 		Every: 15 * time.Second}
 	go opSweeper.Run(ctx)
 	go (&scheduler.Retention{Store: db, Log: log.With("subsystem", "retention"), Now: time.Now}).Run(ctx)
+	go (&scheduler.Purger{Store: db, Notify: notifier, Log: log.With("subsystem", "purge"), Now: time.Now,
+		Location: cfg.Location}).Run(ctx)
 
 	sweeper := &scheduler.OfflineSweeper{Store: db, Notify: notifier, Log: log.With("subsystem", "scheduler"),
 		Now: time.Now, Every: 15 * time.Second}

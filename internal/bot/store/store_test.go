@@ -122,7 +122,9 @@ func TestMigrationMovesGlobalTagTrackToAny(t *testing.T) {
 			`UPDATE policies SET tag_track = '` + tc.before + `' WHERE scope_type = 'global'`,
 			`INSERT INTO policies (id, scope_type, scope_id, tag_track, updated_at)
 				VALUES ('p-host', 'host', 'h1', 'same-major', '2026-11-16T00:00:00Z')`,
-			`DELETE FROM goose_db_version WHERE version_id = 8`,
+			`DELETE FROM goose_db_version WHERE version_id >= 8`,
+			`DROP TABLE purge_runs`, // so migrations 9 and 10 can run again after 8
+			`ALTER TABLE policies DROP COLUMN tag_pattern`,
 		} {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatal(err)
@@ -153,13 +155,13 @@ func TestMigrationsApplyToEmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 8 {
-		t.Fatalf("schema version = %d, want 8", v)
+	if v != 10 {
+		t.Fatalf("schema version = %d, want 10", v)
 	}
 	for _, table := range []string{"agents", "hosts", "stacks", "containers", "update_groups",
 		"update_group_members", "policies", "operations", "operation_events", "updates",
 		"approval_offers", "snoozes", "desired_states", "rollback_snapshots", "audit_events",
-		"discord_messages", "system_settings", "registry_tag_lists"} {
+		"discord_messages", "system_settings", "registry_tag_lists", "purge_runs"} {
 		var n int
 		err := s.Reader().QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n)
 		if err != nil || n != 1 {

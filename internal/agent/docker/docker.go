@@ -11,6 +11,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/DragonDrew/ddum/internal/protocol"
@@ -43,6 +44,7 @@ type Mount struct {
 // Image is what discovery needs to know about one local image.
 type Image struct {
 	ID          string
+	RepoTags    []string // every local tag naming this image, pins included
 	RepoDigests []string
 	OS          string
 	Arch        string
@@ -65,6 +67,16 @@ type Engine interface {
 	// are in the containerd image store (Docker's default on new installs since
 	// 29). Otherwise an ID is the digest of the image's config.
 	ImageIDIsDigest(ctx context.Context) (bool, error)
+	// ImageDiskUsage is the disk space all images use, counting shared layers
+	// once: the IMAGES size `docker system df` shows.
+	ImageDiskUsage(ctx context.Context) (int64, error)
+	// StartHelper starts a container like from (same image, environment,
+	// volumes and first network) that runs cmd and removes itself when it
+	// ends. It is not part of from's Compose project, so recreating that
+	// project leaves it running.
+	StartHelper(ctx context.Context, from string, cmd []string, labels map[string]string) (string, error)
+	// ContainerRunning reports whether container id exists and runs.
+	ContainerRunning(ctx context.Context, id string) (bool, error)
 }
 
 // ErrNotFound is returned for objects that do not exist.
@@ -157,6 +169,7 @@ func (d *Client) Image(ctx context.Context, id string) (Image, error) {
 	}
 	img := Image{
 		ID:          res.ID,
+		RepoTags:    res.RepoTags,
 		RepoDigests: res.RepoDigests,
 		OS:          res.Os,
 		Arch:        res.Architecture,
@@ -194,6 +207,58 @@ func (d *Client) ImageIDIsDigest(ctx context.Context) (bool, error) {
 func (d *Client) Tag(ctx context.Context, source, target string) error {
 	_, err := d.c.ImageTag(ctx, client.ImageTagOptions{Source: source, Target: target})
 	return err
+}
+
+// ImageDiskUsage implements Engine.
+func (d *Client) ImageDiskUsage(ctx context.Context) (int64, error) {
+	res, err := d.c.DiskUsage(ctx, client.DiskUsageOptions{Images: true})
+	if err != nil {
+		return 0, err
+	}
+	return res.Images.TotalSize, nil
+}
+
+// StartHelper implements Engine.
+func (d *Client) StartHelper(ctx context.Context, from string, cmd []string, labels map[string]string) (string, error) {
+	res, err := d.c.ContainerInspect(ctx, from, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", fmt.Errorf("inspect %s: %w", from, err)
+	}
+	src := res.Container
+	if src.Config == nil || src.HostConfig == nil {
+		return "", fmt.Errorf("inspect %s: no configuration", from)
+	}
+	network := "bridge"
+	if src.NetworkSettings != nil {
+		for name := range src.NetworkSettings.Networks {
+			network = name // any of them reaches what the agent reaches
+			break
+		}
+	}
+	created, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{Image: src.Image, Cmd: cmd, Env: src.Config.Env, Labels: labels},
+		HostConfig: &container.HostConfig{AutoRemove: true, VolumesFrom: []string{src.ID},
+			NetworkMode: container.NetworkMode(network), ExtraHosts: src.HostConfig.ExtraHosts},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create the helper: %w", err)
+	}
+	if _, err := d.c.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		return "", fmt.Errorf("start the helper: %w", err)
+	}
+	return created.ID, nil
+}
+
+// ContainerRunning implements Engine.
+func (d *Client) ContainerRunning(ctx context.Context, id string) (bool, error) {
+	res, err := d.c.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		if isNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return res.Container.State != nil && res.Container.State.Running, nil
 }
 
 // Untag implements Engine. A missing tag is not an error.

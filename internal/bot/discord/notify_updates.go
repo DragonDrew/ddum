@@ -6,7 +6,6 @@ import (
 
 	"github.com/DragonDrew/ddum/internal/bot/domain"
 	"github.com/DragonDrew/ddum/internal/bot/store"
-	"github.com/DragonDrew/ddum/internal/protocol"
 )
 
 // NotifyNewUpdates posts notifications for detected updates that no
@@ -189,7 +188,7 @@ func (n *Notifier) MaintenanceSummary(ctx context.Context) {
 	})
 }
 
-// notifyBotUpdates posts one message per new, unsnoozed bot update.
+// notifyBotUpdates posts one message per new, unsnoozed bot or agent update.
 func (n *Notifier) notifyBotUpdates(ctx context.Context, fresh []store.Update) error {
 	policies, err := n.Store.Policies(ctx)
 	if err != nil {
@@ -200,8 +199,12 @@ func (n *Notifier) notifyBotUpdates(ctx context.Context, fresh []store.Update) e
 			continue
 		}
 		c, err := n.Store.Container(ctx, u.ContainerID)
-		if err != nil || c.Self != protocol.SelfBot {
+		if err != nil || !isSelf(c) {
 			continue
+		}
+		h, err := n.Store.Host(ctx, c.HostID)
+		if err != nil {
+			return err
 		}
 		l := lineFor(u, c, policies)
 		if l.State == domain.StateIgnored {
@@ -211,7 +214,7 @@ func (n *Notifier) notifyBotUpdates(ctx context.Context, fresh []store.Update) e
 		if err != nil {
 			return err
 		}
-		n.post(ctx, "bot update", selfUpdateMessage(l, offer))
+		n.post(ctx, "self update", selfUpdateMessage(l, h, offer))
 	}
 	return nil
 }

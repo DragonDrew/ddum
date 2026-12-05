@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/DragonDrew/ddum/internal/bot/domain"
 	"github.com/DragonDrew/ddum/internal/bot/store"
+	"github.com/DragonDrew/ddum/internal/protocol"
 )
 
 // HostOffline posts one notice when a host stops polling.
@@ -105,10 +107,13 @@ func (n *Notifier) ChecksRecovered(ctx context.Context, cs []store.Container) {
 func (n *Notifier) AgentVersionDiffers(ctx context.Context, h store.Host, botVersion string) {
 	n.enqueue(ctx, func(ctx context.Context) {
 		desc := fmt.Sprintf("Its agent runs %s; the bot runs %s.\n", code(h.AgentVersion), code(botVersion))
-		if agentOlder(h.AgentVersion, botVersion) {
-			desc += fmt.Sprintf("ddum does not update agents. Set the `ddum-agent` image tag to %s in that host's stack, "+
-				"for example in Portainer, and redeploy it.", code(botVersion))
-		} else {
+		switch {
+		case agentOlder(h.AgentVersion, botVersion) && slices.Contains(h.Capabilities, protocol.CapActionAgentUpdate):
+			desc += "Approve its **ddum agent update** message once the registry check finds the new image, or run `/update list` for it."
+		case agentOlder(h.AgentVersion, botVersion):
+			desc += fmt.Sprintf("This agent can't update itself yet. Set the `ddum-agent` image tag to %s in that host's stack, "+
+				"for example in Portainer, and redeploy it; from 0.14 on, agents update from Discord.", code(botVersion))
+		default:
 			desc += "The agent is newer than the bot. Update the bot to match."
 		}
 		m := notice(iconHost, "Agent version differs · "+escape(h.DisplayName), desc, colorWarn)
@@ -204,25 +209,48 @@ func maintenanceNotice(on bool, userID string) Message {
 	return notice(iconMaint, "Maintenance mode off", "Turned off by <@"+userID+">. Notifications and automatic deploys resume.", colorOK)
 }
 
-// selfUpdateMessage is the separate message for a bot update.
-func selfUpdateMessage(l updateLine, offerID string) Message {
+// selfUpdateMessage is the separate message for a bot or agent update.
+func selfUpdateMessage(l updateLine, h store.Host, offerID string) Message {
+	title, restarts := iconBot+" ddum bot update available", "approving restarts the bot"
+	if l.C.Self == protocol.SelfAgent {
+		title, restarts = iconHost+" ddum agent update available", "approving restarts this host's agent"
+	}
+	reason := selfUpdateReason(l, h)
 	e := &discordgo.MessageEmbed{
-		Title:       iconBot + " ddum bot update available",
+		Title:       title,
 		Author:      author(l.U.HostName, ""),
 		Description: change(l.U.CurrentRef, l.U.CurrentDigest, l.U.TargetRef, l.U.TargetDigest),
 		Color:       colorWarn,
 		Timestamp:   stamp(l.U.DetectedAt),
-		Footer:      footer("Never automatic", "approving restarts the bot"),
+		Footer:      footer("Never automatic", restarts),
 	}
-	if l.Reason != "" {
-		e.Fields = append(e.Fields, field(iconHeld+" Held", l.Reason, false))
+	if reason != "" {
+		e.Fields = append(e.Fields, field(iconHeld+" Held", reason, false))
 	}
 	row := discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		discordgo.Button{Label: "Approve", Style: discordgo.SuccessButton, Emoji: &discordgo.ComponentEmoji{Name: "✅"},
-			CustomID: customID(actSelfUpdate, offerID), Disabled: l.Reason != ""},
+			CustomID: customID(actSelfUpdate, offerID), Disabled: reason != ""},
 	}}
 	if l.U.ReleaseURL != "" {
 		row.Components = append(row.Components, discordgo.Button{Label: "Release notes", Style: discordgo.LinkButton, URL: l.U.ReleaseURL})
 	}
 	return Message{Embeds: []*discordgo.MessageEmbed{e}, Components: []discordgo.MessageComponent{row}}
+}
+
+// selfUpdateReason is why a bot or agent update can't be approved now, or "".
+// An agent is held as protected for ordinary deploys; its own update replaces
+// it, when its agent can do that and no ddum.protected=true label says no.
+func selfUpdateReason(l updateLine, h store.Host) string {
+	if l.C.Self != protocol.SelfAgent {
+		return l.Reason
+	}
+	switch {
+	case !slices.Contains(h.Capabilities, protocol.CapActionAgentUpdate):
+		return "this agent can't update itself yet: set its image tag by hand once (0.14 or later updates itself)"
+	case strings.EqualFold(l.C.DdumLabels["ddum.protected"], "true"):
+		return "the agent is labelled ddum.protected=true"
+	case strings.HasPrefix(l.Reason, "protected"):
+		return ""
+	}
+	return l.Reason
 }

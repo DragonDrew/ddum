@@ -63,7 +63,17 @@ func post(path string, body any, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %d %s", path, resp.StatusCode, data)
 	}
-	return json.Unmarshal(data, out)
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%s: %w; the reply starts %q", path, err, truncate(string(data), 200))
+	}
+	return nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }
 
 func interact(it discord.Interaction) discord.TestResponse {
@@ -148,6 +158,23 @@ func waitFor(what string, timeout time.Duration, match func(discord.TestMessage)
 	return discord.TestMessage{}
 }
 
+// findFor is waitFor that gives up quietly.
+func findFor(timeout time.Duration, match func(discord.TestMessage) bool) (discord.TestMessage, bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		ms := messages()
+		for i := len(ms) - 1; i >= 0; i-- {
+			if match(ms[i]) {
+				return ms[i], true
+			}
+		}
+		if time.Now().After(deadline) {
+			return discord.TestMessage{}, false
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 func button(m discord.TestMessage, prefix string) string {
 	for _, id := range m.CustomIDs {
 		if strings.HasPrefix(id, prefix) {
@@ -209,10 +236,23 @@ func main() {
 			die("usage: driver deploy <stack>")
 		}
 		stack := os.Args[2]
-		fmt.Println(checkDone().Text)
-		m := waitFor("an update message for "+stack+" with Approve", 3*time.Minute, func(m discord.TestMessage) bool {
+		done := checkDone()
+		fmt.Println(done.Text)
+		stackCard := func(m discord.TestMessage) bool {
 			return strings.Contains(m.Text, "Updates for "+stack) && button(m, "v1:approve:") != ""
-		})
+		}
+		m, found := findFor(15*time.Second, stackCard)
+		if !found {
+			// Many new updates at once get one summary instead of a card per
+			// stack; open the stack from the check card's menu.
+			if value, ok := done.Options[stack]; ok {
+				r := interact(discord.Interaction{Kind: discord.KindComponent, CustomID: button(done, "v1:review_pick"),
+					MessageID: done.MessageID, Values: []string{value}})
+				m = discord.TestMessage{MessageID: done.MessageID, Text: r.Text, CustomIDs: r.CustomIDs}
+			} else {
+				m = waitFor("an update message for "+stack+" with Approve", 3*time.Minute, stackCard)
+			}
+		}
 		fmt.Println("update message:\n" + m.Text)
 		seen := seenNow()
 		r := click(m.MessageID, button(m, "v1:approve:"))
@@ -306,6 +346,54 @@ func main() {
 		if !strings.Contains(res.Text, want) {
 			die("want %q", want)
 		}
+	case "agentupdate":
+		// agentupdate <stack> <expect: succeeded|rolledback>
+		stack, expect := os.Args[2], os.Args[3]
+		seen := seenNow()
+		fmt.Println(check().Text)
+		m := waitFor("an agent update message", 3*time.Minute, func(m discord.TestMessage) bool {
+			_, old := seen[m.MessageID]
+			return !old && strings.Contains(m.Text, "ddum agent update available") && button(m, "v1:selfupdate:") != ""
+		})
+		fmt.Println("agent update message:\n" + m.Text)
+		r := click(m.MessageID, button(m, "v1:selfupdate:"))
+		if !strings.Contains(r.Text, "A helper container replaces") {
+			die("no restart warning: %s", r.Text)
+		}
+		var approve string
+		for _, c := range r.CustomIDs {
+			if strings.HasPrefix(c, "v1:approve:") {
+				approve = c
+			}
+		}
+		seen = seenNow()
+		fmt.Println("approve:\n" + click(m.MessageID, approve).Text)
+		res := resultFor(stack, seen, 8*time.Minute)
+		fmt.Println("result (reported by the agent that runs afterwards):\n" + res.Text)
+		want := "Agent updated · " + stack
+		if expect == "rolledback" {
+			want = "Agent update failed, previous agent restored · " + stack
+		}
+		if !strings.Contains(res.Text, want) {
+			die("want %q", want)
+		}
+	case "purge":
+		// purge: /purge run, Purge now, and the run's report
+		r := interact(discord.Interaction{Kind: discord.KindCommand, Command: "purge", Subcommand: "run"})
+		fmt.Println("preview:\n" + r.Text)
+		var now string
+		for _, c := range r.CustomIDs {
+			if strings.HasPrefix(c, "v1:purge") && !strings.HasPrefix(c, "v1:purge_") {
+				now = c
+			}
+		}
+		seen := seenNow()
+		fmt.Println("started:\n" + click(r.MessageID, now).Text)
+		rep := waitFor("the purge report", 4*time.Minute, func(m discord.TestMessage) bool {
+			_, old := seen[m.MessageID]
+			return !old && strings.Contains(m.Text, "Purge finished")
+		})
+		fmt.Println("report:\n" + rep.Text)
 	case "schedule":
 		scope := os.Args[2]
 		r := check()

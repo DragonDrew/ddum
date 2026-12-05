@@ -564,6 +564,20 @@ func hasRow(s string, cells ...string) bool {
 	return false
 }
 
+// hasChange reports whether s lists a container in a change list: its name
+// (and state word, if given) on one line, "from → to" on the next.
+func hasChange(s, name, from, to string, word ...string) bool {
+	head := strings.Join(append([]string{name}, word...), " ")
+	lines := strings.Split(s, "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if strings.Join(strings.Fields(lines[i]), " ") == head &&
+			strings.Join(strings.Fields(lines[i+1]), " ") == from+" → "+to {
+			return true
+		}
+	}
+	return false
+}
+
 // menuOf returns a message's first select menu.
 func menuOf(t *testing.T, m Message) discordgo.SelectMenu {
 	t.Helper()

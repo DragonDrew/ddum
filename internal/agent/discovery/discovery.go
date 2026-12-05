@@ -126,6 +126,9 @@ func Discover(observed []Observed, opt Options) []protocol.Stack {
 		if strings.EqualFold(l[LabelComposeOneoff], "true") {
 			continue // `docker compose run` containers are not part of the stack
 		}
+		if l["ddum.helper"] != "" {
+			continue // ddum's own short-lived agent update helper
+		}
 		switch {
 		case l[LabelComposeProject] != "":
 			project := l[LabelComposeProject]

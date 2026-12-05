@@ -248,7 +248,7 @@ func (a *AutoRollback) RunSweeps(ctx context.Context) {
 // consider queues a rollback for one finished operation if its policy wants
 // one. quiet: the sweep, where "not possible" is the usual answer.
 func (a *AutoRollback) consider(ctx context.Context, op store.Operation, quiet bool) {
-	if op.Kind != "deploy" || op.Payload.SelfUpdate {
+	if op.Kind != "deploy" || op.Payload.SelfUpdate || op.Payload.AgentUpdate {
 		return
 	}
 	switch op.State {

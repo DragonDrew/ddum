@@ -21,7 +21,7 @@ func TestResolvePolicyPerField(t *testing.T) {
 		t.Fatalf("effective = %+v", e)
 	}
 	want := map[string]string{FieldMode: LevelStack, FieldTagTrack: LevelHost, FieldAutoRollback: SourceFromMode,
-		FieldVerifyTimeout: LevelGlobal, FieldVerifyStable: LevelContainer}
+		FieldVerifyTimeout: LevelGlobal, FieldVerifyStable: LevelContainer, FieldTagPattern: SourceDefault}
 	if !reflect.DeepEqual(e.Source, want) {
 		t.Fatalf("sources = %v, want %v", e.Source, want)
 	}
@@ -76,7 +76,7 @@ func TestClassifyTracking(t *testing.T) {
 		{"ignored", "nginx:1.27", []string{"nginx@sha256:" + hex64("a")}, true, TrackingUntracked, ""},
 	}
 	for _, c := range cases {
-		got := ClassifyTracking(c.ref, c.digests, c.ignored)
+		got := ClassifyTracking(c.ref, c.digests, c.ignored, TagPattern{})
 		if got.Mode != c.mode || got.Tag != c.tag {
 			t.Errorf("%s: %+v", c.name, got)
 		}
@@ -84,7 +84,7 @@ func TestClassifyTracking(t *testing.T) {
 			t.Errorf("%s: untracked without a reason", c.name)
 		}
 	}
-	got := ClassifyTracking("nginx:1.27", []string{"docker.io/library/nginx@sha256:" + hex64("d")}, false)
+	got := ClassifyTracking("nginx:1.27", []string{"docker.io/library/nginx@sha256:" + hex64("d")}, false, TagPattern{})
 	if got.Repository != "docker.io/library/nginx" || len(got.Digests) != 1 || got.Digests[0] != "sha256:"+hex64("d") {
 		t.Errorf("normalization: %+v", got)
 	}

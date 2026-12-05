@@ -20,6 +20,8 @@ const (
 	CapProviderDocker    = "provider:docker"
 	CapActionDeploy      = "action:deploy"
 	CapActionRollback    = "action:rollback"
+	CapActionPurge       = "action:purge"        // remove rollback images
+	CapActionAgentUpdate = "action:agent_update" // update itself through a helper
 	CapTagChangeEdit     = "feature:tag_change_edit"
 )
 
@@ -152,6 +154,10 @@ type TagChange struct {
 	Source    string `json:"source"`
 	Variable  string `json:"variable,omitempty"`
 	Reason    string `json:"reason"`
+	// SharedWith names the other services whose image tag comes from the same
+	// variable or YAML anchor. Their tags change together: only a
+	// deploy that moves all of them to the same tag can change it.
+	SharedWith []string `json:"shared_with,omitempty"`
 }
 
 // Container is one discovered container (one service for Compose stacks).

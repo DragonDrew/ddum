@@ -22,13 +22,14 @@ var (
 	ErrChangedOutside      = errors.New("a container changed outside ddum since this deploy")
 )
 
-// Snapshot statuses. The schema also allows "pruned", which
-// nothing sets: a snapshot the agent prunes drops out of its inventory, and
-// syncSnapshots marks it unavailable.
+// Snapshot statuses. A snapshot the agent's retention prunes
+// drops out of its inventory, and syncSnapshots marks it unavailable. A purge
+// marks what it removed "pruned", which nothing changes again.
 const (
 	SnapshotAvailable   = "available"
 	SnapshotConsumed    = "consumed"
 	SnapshotUnavailable = "unavailable"
+	SnapshotPruned      = "pruned"
 )
 
 // Snapshot is a rollback_snapshots row.
@@ -103,6 +104,9 @@ func (s *Store) afterFinish(ctx context.Context, tx *sql.Tx, op Operation, state
 				return err
 			}
 		}
+	}
+	if op.Kind == protocol.CommandPurge {
+		return afterPurge(ctx, tx, op, out)
 	}
 	if op.Kind != protocol.CommandRollback {
 		return nil
@@ -211,6 +215,10 @@ func rollbackable(ctx context.Context, q querier, op Operation) ([]Snapshot, err
 	if op.Kind != protocol.CommandDeploy {
 		return nil, fmt.Errorf("%w: only deployments are rolled back", ErrNotRollbackable)
 	}
+	if op.Payload.AgentUpdate {
+		// Only a helper can replace an agent; a failed update restores itself.
+		return nil, fmt.Errorf("%w: an agent update isn't rolled back from Discord; set the agent's image tag back by hand", ErrNotRollbackable)
+	}
 	switch op.State {
 	case protocol.OpSucceeded, protocol.OpFailed, protocol.OpPartiallyFailed, protocol.OpInterrupted:
 	default:
@@ -240,7 +248,7 @@ func rollbackable(ctx context.Context, q querier, op Operation) ([]Snapshot, err
 	args := append(append([]any{op.ID, FormatTime(op.CreatedAt)}, scopes...), scopes...)
 	var later int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM operations o WHERE o.id <> ? AND o.created_at >= ?
-		AND o.state NOT IN ('cancelled','expired') AND (o.scope_id IN `+in+` OR EXISTS (
+		AND o.kind IN ('deploy','rollback') AND o.state NOT IN ('cancelled','expired') AND (o.scope_id IN `+in+` OR EXISTS (
 			SELECT 1 FROM json_each(o.payload_json, '$.targets') t WHERE json_extract(t.value, '$.stack_id') IN `+in+`))`,
 		args...).Scan(&later); err != nil {
 		return nil, err
@@ -404,8 +412,7 @@ func (s *Store) CreateRollback(ctx context.Context, origID string, by Actor, at 
 	return out, err
 }
 
-// CreateSelfUpdateOffer records an offer for one bot update: it is
-// approved alone, by a user, after a confirmation.
+// CreateSelfUpdateOffer records an offer for one bot or agent update: it is approved alone, by a user, after a confirmation.
 func (s *Store) CreateSelfUpdateOffer(ctx context.Context, u Update, at time.Time) (string, error) {
 	b, _ := json.Marshal([]OfferItem{{UpdateID: u.ID, TargetDigest: u.TargetDigest}})
 	id := s.ids.New()

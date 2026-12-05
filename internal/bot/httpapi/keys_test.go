@@ -122,57 +122,9 @@ func TestAReplayedRequestIsRefused(t *testing.T) {
 	}
 }
 
-// legacyPoll is an agent still on protocol 1.
-func (r *rig) legacyPoll(agentID string) (*http.Response, []byte) {
-	r.t.Helper()
-	body, _ := json.Marshal(protocol.PollRequest{ProtocolVersion: 1, AgentID: agentID, HostName: "old"})
-	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+protocol.PathPoll, bytes.NewReader(body))
-	protocol.SignHTTPRequest(req, key, agentID, body, r.clock.Now())
-	resp, err := r.srv.Client().Do(req)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	if err := protocol.VerifyHTTPResponse(resp, key, req.Header.Get(protocol.HeaderSignature), out); err != nil {
-		r.t.Fatalf("not signed the way protocol 1 expects (status %d): %v", resp.StatusCode, err)
-	}
-	return resp, out
-}
-
-func TestProtocolOneIsOnlyForApprovedAgentsWithoutAKey(t *testing.T) {
-	r := newRig(t)
-	// A new agent cannot register on it.
-	if resp, body := r.legacyPoll(agentA); resp.StatusCode != http.StatusUpgradeRequired {
-		t.Fatalf("new agent: %d %s", resp.StatusCode, body)
-	}
-	// An approved agent from before this release keeps working.
-	ctx := context.Background()
-	res, err := r.db.RecordPoll(ctx, store.Poll{AgentID: agentB, HostName: "old", PollInterval: 30,
-		Docker: protocol.DockerInfo{Arch: "amd64"}, At: r.clock.Now()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.db.ApproveHost(ctx, res.Host.ID, owner, r.clock.Now())
-	if resp, body := r.legacyPoll(agentB); resp.StatusCode != http.StatusOK {
-		t.Fatalf("existing agent: %d %s", resp.StatusCode, body)
-	}
-	// Once upgraded, its key is pinned, with no question asked, and it cannot go back.
-	k := newKey(t)
-	if resp, body := r.post(agentB, key, k); resp.StatusCode != http.StatusOK {
-		t.Fatalf("upgraded agent: %d %s", resp.StatusCode, body)
-	}
-	if h, _ := r.db.Host(ctx, res.Host.ID); h.AgentKey != protocol.EncodePublicKey(k) || len(r.notes.keyChanged) != 0 {
-		t.Fatalf("key=%q notices=%v", h.AgentKey, r.notes.keyChanged)
-	}
-	if resp, _ := r.legacyPoll(agentB); resp.StatusCode != http.StatusUpgradeRequired {
-		t.Fatalf("back on protocol 1: %d", resp.StatusCode)
-	}
-}
-
-// A captured protocol 1 request can't be sent again: its signature stands in
-// for the nonce protocol 1 lacks.
-func TestProtocolOneReplayIsRefused(t *testing.T) {
+// Protocol 1 ended in 0.14: even an approved agent that never presented
+// a key is refused, unsigned, with a word to update it.
+func TestProtocolOneIsRefused(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	res, err := r.db.RecordPoll(ctx, store.Poll{AgentID: agentB, HostName: "old", PollInterval: 30,
@@ -184,21 +136,17 @@ func TestProtocolOneReplayIsRefused(t *testing.T) {
 	body, _ := json.Marshal(protocol.PollRequest{ProtocolVersion: 1, AgentID: agentB, HostName: "old"})
 	req, _ := http.NewRequest(http.MethodPost, r.srv.URL+protocol.PathPoll, bytes.NewReader(body))
 	protocol.SignHTTPRequest(req, key, agentB, body, r.clock.Now())
-	send := func() int {
-		again, _ := http.NewRequest(http.MethodPost, req.URL.String(), bytes.NewReader(body))
-		again.Header = req.Header.Clone()
-		resp, err := r.srv.Client().Do(again)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.StatusCode
+	resp, err := r.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := send(); got != http.StatusOK {
-		t.Fatalf("first: %d", got)
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUpgradeRequired || !bytes.Contains(out, []byte("update the agent")) {
+		t.Fatalf("protocol 1: %d %s", resp.StatusCode, out)
 	}
-	if got := send(); got == http.StatusOK {
-		t.Fatalf("a replayed protocol 1 request was accepted")
+	if resp.Header.Get(protocol.HeaderBotSignature) != "" || resp.Header.Get(protocol.HeaderSignature) != "" {
+		t.Error("a request the bot can't verify must get no signature")
 	}
 }
 

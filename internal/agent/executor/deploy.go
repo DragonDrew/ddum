@@ -44,6 +44,45 @@ type edit struct {
 	newValue string
 }
 
+// where names the place an edit changes. Services sharing a variable or an
+// anchor have edits for the same place, which is changed once.
+func (e edit) where() string {
+	if e.variable != "" {
+		return e.file + " :: " + e.variable
+	}
+	return fmt.Sprintf("%s :: %d:%d", e.file, e.line, e.column)
+}
+
+// sharedTogether keeps shared tag sources together: a service whose tag comes from a variable or
+// anchor it shares changes only in a deploy that moves every service sharing
+// it to the same tag. Otherwise the others would change without being
+// verified, or the edits would disagree.
+func sharedTogether(services []servicePlan, classes map[string]protocol.TagChange) error {
+	moving := map[string]string{} // identity key → desired tag, for tag changes
+	for _, s := range services {
+		if s.edit != nil {
+			moving[s.change.IdentityKey] = s.desiredTag
+		}
+	}
+	for _, s := range services {
+		if s.edit == nil {
+			continue
+		}
+		tc := classes[s.change.IdentityKey]
+		for _, other := range tc.SharedWith {
+			if tag, ok := moving[other]; !ok || tag != s.desiredTag {
+				source := "a YAML anchor"
+				if tc.Variable != "" {
+					source = tc.Variable
+				}
+				return fail(protocol.FailIneligible, "the tag of %s comes from %s, which %s shares; deploy them together, to the same tag",
+					s.change.IdentityKey, source, other)
+			}
+		}
+	}
+	return nil
+}
+
 // stackPlan is one target stack.
 type stackPlan struct {
 	stack    protocol.Stack
@@ -60,6 +99,9 @@ func (x *Executor) plan(p protocol.DeployPayload) ([]stackPlan, error) {
 	}
 	if p.SelfUpdate && (len(p.Targets) != 1 || len(p.Targets[0].Services) != 1) {
 		return nil, fail(protocol.FailUnsafe, "a self-update must contain only the bot")
+	}
+	if p.AgentUpdate && (p.SelfUpdate || len(p.Targets) != 1 || len(p.Targets[0].Services) != 1) {
+		return nil, fail(protocol.FailUnsafe, "an agent update must contain only the agent")
 	}
 	inv := x.Inventory()
 	var out []stackPlan
@@ -107,8 +149,12 @@ func (x *Executor) plan(p protocol.DeployPayload) ([]stackPlan, error) {
 			if c == nil {
 				return nil, fail(protocol.FailUnsafe, "service %s is not in stack %s", svc.IdentityKey, st.Fingerprint)
 			}
-			// Rule 6: never stop or recreate a protected container.
-			if c.Protected {
+			// Rule 6: never stop or recreate a protected container. The agent
+			// is protected, and replaced only by its own update.
+			if (c.Self == protocol.SelfAgent) != p.AgentUpdate {
+				return nil, fail(protocol.FailUnsafe, "service %s: the ddum agent is updated only by an agent update, alone", svc.IdentityKey)
+			}
+			if c.Protected && !(p.AgentUpdate && c.Self == protocol.SelfAgent && !protectedByLabel(c.DdumLabels)) {
 				return nil, fail(protocol.FailUnsafe, "service %s is protected", svc.IdentityKey)
 			}
 			// The bot is updated only by a self-update operation that contains
@@ -158,6 +204,9 @@ func (x *Executor) plan(p protocol.DeployPayload) ([]stackPlan, error) {
 				}
 			}
 			sp.services = append(sp.services, s)
+		}
+		if err := sharedTogether(sp.services, classes); err != nil {
+			return nil, err
 		}
 		if isPortainer {
 			if err := x.planPortainer(context.Background(), &sp); err != nil {
@@ -301,7 +350,10 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 		res.Snapshots = append(res.Snapshots, protocol.SnapshotRef{SnapshotID: snapID, StackID: p.Targets[i].StackID, Created: true})
 		// Restoring after an agent restart needs the snapshot, so nothing is
 		// recreated unless the journal holds it.
-		if _, err := x.Journal.Update(p.OperationID, func(e *Entry) { e.SnapshotIDs = append(e.SnapshotIDs, snapID) }); err != nil {
+		if x.Helper {
+			// The helper never writes the journal the agent is using; the
+			// snapshot travels in the result.
+		} else if _, err := x.Journal.Update(p.OperationID, func(e *Entry) { e.SnapshotIDs = append(e.SnapshotIDs, snapID) }); err != nil {
 			return res, fail(protocol.FailInternal, "journal: %v", err)
 		}
 
@@ -352,10 +404,12 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 
 		progress(protocol.StepDeploying, "updating "+sp.stack.DisplayName)
 		edited := map[string][]byte{} // each edited file as it was
+		applied := map[string]bool{}  // places already changed (shared sources)
 		for _, s := range sp.services {
-			if s.edit == nil {
+			if s.edit == nil || applied[s.edit.where()] {
 				continue
 			}
+			applied[s.edit.where()] = true
 			if _, seen := edited[s.edit.file]; !seen {
 				data, err := os.ReadFile(s.edit.file)
 				if err != nil {
@@ -401,7 +455,7 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 		progress(protocol.StepVerifying, "waiting for the containers to be running and healthy")
 		after, err := x.verify(ctx, sp, before, p.Verify, setOutcome)
 		for _, c := range before {
-			if c.protected {
+			if c.protected && !p.AgentUpdate {
 				if a, ok := after[c.key]; ok && a.id != c.id {
 					res.Warnings = append(res.Warnings, "protected container "+c.key+" was recreated by Compose")
 				}
@@ -595,4 +649,10 @@ func (x *Executor) pull(ctx context.Context, ref string) ([]byte, error) {
 		out, err = x.runLimited(ctx, limit, "", "pull", ref)
 	}
 	return out, err
+}
+
+// protectedByLabel reports whether ddum.protected=true is set, which even an
+// agent update respects.
+func protectedByLabel(labels map[string]string) bool {
+	return strings.EqualFold(labels[discovery.LabelProtected], "true")
 }

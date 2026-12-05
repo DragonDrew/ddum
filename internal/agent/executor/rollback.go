@@ -122,6 +122,18 @@ func restoreEdits(m *snapshotMeta, st protocol.Stack, files, envFiles []discover
 		return nil, fail(protocol.FailIneligible, "read Compose files: %v", err)
 	}
 	var edits []edit
+	seen := map[string]string{} // place → new value: a shared source is put back once
+	add := func(e edit) error {
+		if v, ok := seen[e.where()]; ok {
+			if v != e.newValue {
+				return fail(protocol.FailUnsafe, "services sharing a tag source would be put back to different tags")
+			}
+			return nil
+		}
+		seen[e.where()] = e.newValue
+		edits = append(edits, e)
+		return nil
+	}
 	for _, s := range m.Services {
 		n, err := reference.ParseNormalizedNamed(s.ImageRef)
 		if err != nil {
@@ -152,14 +164,18 @@ func restoreEdits(m *snapshotMeta, st protocol.Stack, files, envFiles []discover
 			return nil, fail(protocol.FailIneligible, "the tag of %s cannot be put back here: %s", s.IdentityKey, tc.Reason)
 		}
 		if tc.Variable != "" {
-			edits = append(edits, edit{file: loc.VarFile, variable: tc.Variable, newValue: want})
+			if err := add(edit{file: loc.VarFile, variable: tc.Variable, newValue: want}); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		value := withTag(loc.Value, want)
 		if v, err := reference.ParseNormalizedNamed(value); err != nil || v.Name() != n.Name() {
 			return nil, fail(protocol.FailUnsafe, "the image: value of %s names another repository", s.IdentityKey)
 		}
-		edits = append(edits, edit{file: loc.File, line: loc.Line, column: loc.Column, oldValue: loc.Value, newValue: value})
+		if err := add(edit{file: loc.File, line: loc.Line, column: loc.Column, oldValue: loc.Value, newValue: value}); err != nil {
+			return nil, err
+		}
 	}
 	return edits, nil
 }

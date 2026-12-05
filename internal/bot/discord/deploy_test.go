@@ -62,7 +62,7 @@ func TestApproveTwiceCreatesOneOperation(t *testing.T) {
 	e.notify.NotifyNewUpdates(context.Background())
 	notice := e.gw.Last()
 	s := text(Response{Message: notice.Message})
-	if !hasRow(s, "proxy", "1.27", "1.28", "Held") || !hasRow(s, "web", "1.27", "1.28", "Pending") || !strings.Contains(s, "Pending approval") {
+	if !hasChange(s, "proxy", "1.27", "1.28", "Held") || !hasChange(s, "web", "1.27", "1.28", "Pending") || !strings.Contains(s, "Pending approval") {
 		t.Fatalf("a protected member is held without holding the stack:\n%s", s)
 	}
 	id := e.approveID(t, notice.Message)
