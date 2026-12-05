@@ -83,7 +83,11 @@ func TestDatabaseFilesArePrivateAndMigrationsBackUpFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = (SELECT MAX(version_id) FROM goose_db_version)`); err != nil {
+	var newest int
+	if err := db.QueryRow(`SELECT MAX(version_id) FROM goose_db_version`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM goose_db_version WHERE version_id = ?`, newest); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -95,7 +99,7 @@ func TestDatabaseFilesArePrivateAndMigrationsBackUpFirst(t *testing.T) {
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, %v", st.Mode().Perm(), err)
 	}
-	if st, err := os.Stat(path + ".before-schema-8"); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(fmt.Sprintf("%s.before-schema-%d", path, newest)); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("no private copy before migrating: %v", err)
 	}
 }
