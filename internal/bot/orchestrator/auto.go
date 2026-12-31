@@ -89,7 +89,7 @@ func (a *AutoDeployer) Evaluate(ctx context.Context) []store.ApproveResult {
 	var order []string
 	for _, u := range ups {
 		if u.Snoozed() || u.AutoFailed {
-			continue // never auto-deployed: a snooze, or a failed attempt
+			continue // never auto-deployed: a snooze, a failed attempt or a rollback
 		}
 		c, err := a.Store.Container(ctx, u.ContainerID)
 		if err != nil {
@@ -101,6 +101,9 @@ func (a *AutoDeployer) Evaluate(ctx context.Context) []store.ApproveResult {
 		}
 		if eff.Mode != domain.ModeAutomatic || c.Protected || c.Self != "" {
 			continue // the bot is never updated automatically
+		}
+		if store.WaitOf(u, c, eff).TooNew {
+			continue // younger than wait_days
 		}
 		if _, ok := byStack[u.StackID]; !ok {
 			order = append(order, u.StackID)

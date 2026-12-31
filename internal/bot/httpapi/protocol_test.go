@@ -56,6 +56,7 @@ type notices struct {
 	keyChanged []string
 }
 
+func (n *notices) LogsArrived(context.Context, store.Operation) {}
 func (n *notices) AgentKeyChanged(_ context.Context, _ store.Host, fingerprint string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

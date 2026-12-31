@@ -19,13 +19,13 @@ const GlobalPolicyID = "00000000-0000-7000-8000-000000000001"
 var globalDefaults = map[string]any{
 	domain.FieldMode: domain.ModeManual, domain.FieldTagTrack: domain.TrackAny,
 	domain.FieldAutoRollback: nil, domain.FieldVerifyTimeout: 120, domain.FieldVerifyStable: 30,
-	domain.FieldTagPattern: nil,
+	domain.FieldTagPattern: nil, domain.FieldWaitDays: nil, domain.FieldWatchHours: nil,
 }
 
 var policyColumn = map[string]string{
 	domain.FieldMode: "mode", domain.FieldTagTrack: "tag_track", domain.FieldAutoRollback: "auto_rollback",
 	domain.FieldVerifyTimeout: "verify_timeout_seconds", domain.FieldVerifyStable: "verify_stable_seconds",
-	domain.FieldTagPattern: "tag_pattern",
+	domain.FieldTagPattern: "tag_pattern", domain.FieldWaitDays: "wait_days", domain.FieldWatchHours: "watch_hours",
 }
 
 // PolicyKey identifies one policy row.
@@ -34,10 +34,13 @@ type PolicyKey struct {
 	ID    string // empty for global
 }
 
+// policySelect is what scanPolicies reads.
+const policySelect = `SELECT scope_type, COALESCE(scope_id,''), mode, tag_track, auto_rollback,
+	verify_timeout_seconds, verify_stable_seconds, tag_pattern, wait_days, watch_hours FROM policies`
+
 // Policies returns every policy row by key.
 func (s *Store) Policies(ctx context.Context) (map[PolicyKey]domain.PolicyFields, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT scope_type, COALESCE(scope_id,''), mode, tag_track, auto_rollback,
-		verify_timeout_seconds, verify_stable_seconds, tag_pattern FROM policies`)
+	rows, err := s.r.QueryContext(ctx, policySelect)
 	if err != nil {
 		return nil, err
 	}
@@ -50,8 +53,8 @@ func scanPolicies(rows *sql.Rows) (map[PolicyKey]domain.PolicyFields, error) {
 	for rows.Next() {
 		var k PolicyKey
 		var mode, track, pattern sql.NullString
-		var ar, vt, vs sql.NullInt64
-		if err := rows.Scan(&k.Level, &k.ID, &mode, &track, &ar, &vt, &vs, &pattern); err != nil {
+		var ar, vt, vs, wait, watch sql.NullInt64
+		if err := rows.Scan(&k.Level, &k.ID, &mode, &track, &ar, &vt, &vs, &pattern, &wait, &watch); err != nil {
 			return nil, err
 		}
 		var f domain.PolicyFields
@@ -75,6 +78,14 @@ func scanPolicies(rows *sql.Rows) (map[PolicyKey]domain.PolicyFields, error) {
 		}
 		if pattern.Valid {
 			f.TagPattern = &pattern.String
+		}
+		if wait.Valid {
+			v := int(wait.Int64)
+			f.WaitDays = &v
+		}
+		if watch.Valid {
+			v := int(watch.Int64)
+			f.WatchHours = &v
 		}
 		out[k] = f
 	}
@@ -118,6 +129,12 @@ func (s *Store) SetPolicy(ctx context.Context, key PolicyKey, f domain.PolicyFie
 	if f.TagPattern != nil {
 		changes[domain.FieldTagPattern] = *f.TagPattern
 	}
+	if f.WaitDays != nil {
+		changes[domain.FieldWaitDays] = *f.WaitDays
+	}
+	if f.WatchHours != nil {
+		changes[domain.FieldWatchHours] = *f.WatchHours
+	}
 	if len(changes) == 0 {
 		return errors.New("no policy fields given")
 	}
@@ -145,7 +162,7 @@ func (s *Store) SetPolicy(ctx context.Context, key PolicyKey, f domain.PolicyFie
 // It reports whether anything was set before.
 func (s *Store) ClearPolicy(ctx context.Context, key PolicyKey, field string, by Actor, at time.Time) (bool, error) {
 	fields := []string{domain.FieldMode, domain.FieldTagTrack, domain.FieldAutoRollback, domain.FieldVerifyTimeout, domain.FieldVerifyStable,
-		domain.FieldTagPattern}
+		domain.FieldTagPattern, domain.FieldWaitDays, domain.FieldWatchHours}
 	if field != "" {
 		if _, ok := policyColumn[field]; !ok {
 			return false, fmt.Errorf("unknown policy field %q", field)

@@ -139,6 +139,8 @@ func (r *Router) command(ctx context.Context, it Interaction) Response {
 		return r.rollbackRun(ctx, it)
 	case "rollback clear-hold":
 		return r.rollbackClearHold(ctx, it, it.Options[optStack])
+	case "policy list":
+		return r.policyList(ctx)
 	case "policy show":
 		return r.policyShow(ctx, it)
 	case "policy set":
@@ -185,6 +187,9 @@ const (
 	actSchedule        = "schedule"    // ask when to deploy an offer
 	actSchedulePick    = "sched_pick"  // menu: deploy the offer then
 	actMaintenanceOff  = "maint_off"   // confirmed: end maintenance mode
+	actApproveAll      = "all"         // confirm approving everything pending
+	actApproveAllOK    = "all_ok"      // confirmed
+	actBatchCancel     = "all_cancel"  // cancel what Approve all has not started
 	actKeyAccept       = "key_accept"  // accept the key an agent now presents
 	actKeyReject       = "key_reject"  // keep the pinned key
 )
@@ -220,6 +225,7 @@ func (r *Router) component(ctx context.Context, it Interaction) Response {
 	case actSnoozePick:
 		return r.snoozePicked(ctx, it, arg(2))
 	case actReview:
+		r.release(ctx, it)
 		return r.allPending(ctx)
 	case actReviewPick:
 		if len(it.Values) != 1 {
@@ -230,8 +236,10 @@ func (r *Router) component(ctx context.Context, it Interaction) Response {
 		if len(it.Values) != 1 {
 			return ephemeral("Pick one host.")
 		}
+		r.release(ctx, it)
 		return r.hostView(ctx, it.Values[0])
 	case actHostView:
+		r.release(ctx, it)
 		return r.hostView(ctx, arg(2))
 	case actSchedule:
 		return r.scheduleButton(ctx, arg(2))
@@ -242,7 +250,7 @@ func (r *Router) component(ctx context.Context, it Interaction) Response {
 	case actRollback:
 		return r.rollbackButton(ctx, it, arg(2))
 	case actResultBack:
-		return r.resultBack(ctx, arg(2))
+		return r.resultBack(ctx, it, arg(2))
 	case actBack:
 		return r.backToScope(ctx, it, arg(2), "")
 	case actSelfBack:
@@ -265,6 +273,13 @@ func (r *Router) component(ctx context.Context, it Interaction) Response {
 		return r.unsnoozeAllConfirmed(ctx, it)
 	case actMaintenanceOff:
 		return r.setMaintenance(ctx, it, false)
+	case actApproveAll:
+		r.release(ctx, it)
+		return r.approveAllAsk(ctx, arg(2), "")
+	case actApproveAllOK:
+		return r.approveAllConfirmed(ctx, it, arg(2), arg(3))
+	case actBatchCancel:
+		return r.batchCancel(ctx, it)
 	case actKeyAccept:
 		return r.agentKeyDecision(ctx, it, arg(2), true)
 	case actKeyReject:

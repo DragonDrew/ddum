@@ -83,6 +83,7 @@ Agents never accept incoming connections, so they need no open port.
 - Tokens and keys go in environment variables or `_FILE` secrets, and aren't logged.
 - **The agent keeps your secrets away from stacks.** `docker compose` runs with only the settings it needs, so a stack can't read the agent's token through a variable.
 - **Snapshots hold no copies of your files,** only metadata and pinned images.
+- **Log lines of failed containers go to Discord:** when an update fails or a container has trouble after one, its agent sends the last 20 log lines, with known secrets masked. It can't recognise every secret. Set `SHARE_LOGS: "false"` on an agent to send none.
 - **Failure output is masked:** values from env files and Portainer variables are replaced with `***` before leaving the agent. A secret written straight into a Compose file can't be told from the rest of the file, so an error that quotes it can reach Discord. Keep secrets in env files.
 - **The bot's database is private to the bot,** because it holds the bot's private key and your inventory. Treat backups the same way.
 - **The agent can read every file under its allowed roots,** including `.env` files, and it's root on the host anyway.

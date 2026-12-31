@@ -284,7 +284,7 @@ func MemberFactsFor(u Update, c Container, policies map[PolicyKey]domain.PolicyF
 	f := domain.UpdateFacts{Kind: u.Kind, Mode: eff.Mode, Protected: c.Protected,
 		DeploySupported: c.StackDeploySupported, DeployReason: c.StackDeployReason,
 		HostApproved: c.HostApproval == domain.ApprovalApproved, HostOnline: c.HostConnectivity == domain.Online,
-		AutoFailed: u.AutoFailed}
+		AutoFailed: u.AutoFailed, Wait: WaitOf(u, c, eff)}
 	if c.TagChange != nil {
 		f.TagChangeSupported, f.TagChangeReason = c.TagChange.Supported, c.TagChange.Reason
 	}
@@ -293,6 +293,6 @@ func MemberFactsFor(u Update, c Container, policies map[PolicyKey]domain.PolicyF
 		held = reason
 	}
 	m := domain.MemberFacts{Name: c.DisplayName, Mode: eff.Mode, HostID: c.HostID, Snoozed: u.Snoozed(),
-		Protected: c.Protected, Held: held}
+		Protected: c.Protected, Held: held, Wait: f.Wait}
 	return m, eff.Mode != domain.ModeIgnore && !c.Protected
 }

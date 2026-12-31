@@ -108,6 +108,9 @@ func (s *Store) afterFinish(ctx context.Context, tx *sql.Tx, op Operation, state
 	if op.Kind == protocol.CommandPurge {
 		return afterPurge(ctx, tx, op, out)
 	}
+	if err := s.syncWatches(ctx, tx, op, state, out, at); err != nil {
+		return err
+	}
 	if op.Kind != protocol.CommandRollback {
 		return nil
 	}
@@ -117,12 +120,15 @@ func (s *Store) afterFinish(ctx context.Context, tx *sql.Tx, op Operation, state
 	}
 	if state == protocol.OpSucceeded {
 		// The restored state is the new baseline; the updates may be decided
-		// again or snoozed.
+		// again or snoozed. After a user's rollback the policy engine
+		// leaves them alone: deploying the version again would undo it.
 		if _, err := tx.ExecContext(ctx, `UPDATE rollback_snapshots SET status = 'consumed' WHERE operation_id = ?`, orig); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE updates SET status = 'detected', approved_by_kind = NULL, approved_by_discord_id = NULL,
-			approved_at = NULL, operation_id = NULL, notified_at = NULL, updated_at = ? WHERE operation_id = ?`, now, orig); err != nil {
+			approved_at = NULL, operation_id = NULL, notified_at = NULL, updated_at = ?1,
+			auto_failed_at = CASE WHEN ?3 THEN COALESCE(auto_failed_at, ?1) ELSE auto_failed_at END WHERE operation_id = ?2`,
+			now, orig, op.InitiatorKind == "user"); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, holdKey(op.ScopeID)); err != nil {

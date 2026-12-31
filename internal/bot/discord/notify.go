@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/DragonDrew/ddum/internal/bot/store"
@@ -20,6 +21,11 @@ type Notifier struct {
 	// Limit is NOTIFY_INDIVIDUAL_LIMIT: above this many stacks with new
 	// updates, one summary is posted instead.
 	Limit int
+	// GuildID makes links to messages.
+	GuildID string
+	// Mention are the users notified of problems: a failed update, trouble
+	// after one, a host offline.
+	Mention []string
 
 	queue chan func(context.Context)
 }
@@ -85,6 +91,25 @@ func (n *Notifier) post(ctx context.Context, what string, m Message) (string, bo
 		return "", false
 	}
 	return id, true
+}
+
+// problem makes m notify the people in Mention.
+func (n *Notifier) problem(m Message) Message {
+	if len(n.Mention) == 0 {
+		return m
+	}
+	var who []string
+	for _, id := range n.Mention {
+		who = append(who, "<@"+id+">")
+	}
+	m.Content = strings.TrimSpace(strings.Join(who, " ") + " " + m.Content)
+	m.Ping = n.Mention
+	return m
+}
+
+// link is the address of a message.
+func (n *Notifier) link(channelID, messageID string) string {
+	return "https://discord.com/channels/" + n.GuildID + "/" + channelID + "/" + messageID
 }
 
 // HostRegistered posts the approval request for a new host and

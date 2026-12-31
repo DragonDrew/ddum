@@ -11,6 +11,7 @@ import (
 const (
 	PathPoll      = BasePath + "/agent/poll"
 	PathInventory = BasePath + "/agent/inventory"
+	PathLogs      = BasePath + "/agent/logs"
 )
 
 // Capability strings.
@@ -23,6 +24,7 @@ const (
 	CapActionPurge       = "action:purge"        // remove rollback images
 	CapActionAgentUpdate = "action:agent_update" // update itself through a helper
 	CapTagChangeEdit     = "feature:tag_change_edit"
+	CapContainerLogs     = "feature:container_logs" // send a container's last log lines when asked
 )
 
 // Provider types.
@@ -94,6 +96,30 @@ type PollResponse struct {
 	ServerTime         string    `json:"server_time"`
 	InventoryRequested bool      `json:"inventory_requested"`
 	Commands           []Command `json:"commands"`
+	// LogsWanted are the Docker IDs of containers the bot has just reported as
+	// in trouble, to answer with PathLogs. Only agents that have
+	// CapContainerLogs are asked.
+	LogsWanted []string `json:"logs_wanted,omitempty"`
+}
+
+// Limits on the log lines of one container.
+const (
+	MaxLogLines = 20
+	MaxLogBytes = 4000
+)
+
+// ContainerLog is the end of one container's log, with known secrets masked.
+// Text is empty when there is nothing to show.
+type ContainerLog struct {
+	DockerID string `json:"docker_id"`
+	Text     string `json:"text"`
+}
+
+// LogsRequest is the body of POST /v1/agent/logs.
+type LogsRequest struct {
+	ProtocolVersion int            `json:"protocol_version"`
+	AgentID         string         `json:"agent_id"`
+	Logs            []ContainerLog `json:"logs"`
 }
 
 // Inventory is the body of PUT /v1/agent/inventory.

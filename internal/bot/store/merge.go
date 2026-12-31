@@ -159,10 +159,10 @@ func (s *Store) MergeStacks(ctx context.Context, aID, bID string, by Actor, at t
 func (s *Store) rebindContainer(ctx context.Context, tx *sql.Tx, newC, oldC, now string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE containers SET (docker_id, docker_name, image_ref, image_repository,
 		running_digests_json, platform, runtime_state, health, protected, self_role, ddum_labels_json, notes_json,
-		tag_change_json, tracking, untracked_reason, last_check_at, last_check_error, presence, last_seen_at, updated_at) =
+		tag_change_json, tracking, untracked_reason, last_check_at, last_check_error, presence, last_seen_at, restart_count, updated_at) =
 		(SELECT docker_id, docker_name, image_ref, image_repository, running_digests_json, platform, runtime_state, health,
 		        protected, self_role, ddum_labels_json, notes_json, tag_change_json, tracking, untracked_reason, last_check_at,
-		        last_check_error, presence, last_seen_at, ? FROM containers WHERE id = ?) WHERE id = ?`, now, newC, oldC); err != nil {
+		        last_check_error, presence, last_seen_at, restart_count, ? FROM containers WHERE id = ?) WHERE id = ?`, now, newC, oldC); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE containers SET presence = 'missing', updated_at = ? WHERE id = ?`, now, newC); err != nil {
@@ -177,6 +177,9 @@ func (s *Store) rebindContainer(ctx context.Context, tx *sql.Tx, newC, oldC, now
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE desired_states SET container_id = ? WHERE container_id = ? AND status <> 'pending'`, oldC, newC); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE watches SET container_id = ? WHERE container_id = ?`, oldC, newC); err != nil {
 		return err
 	}
 	// Group: the survivor keeps its own membership; otherwise it inherits.

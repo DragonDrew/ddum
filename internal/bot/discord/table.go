@@ -239,11 +239,15 @@ func lineNotes(v scopeView) []string {
 				until = "until " + relTime(l.U.SnoozeUntil)
 			}
 			out = append(out, iconSnoozed+" "+name+" snoozed "+until)
+		case l.State == domain.StateWaiting:
+			out = append(out, iconWaiting+" "+name+" "+waitNote(l))
+		case l.Wait.TooNew && l.U.Status == store.StatusDetected:
+			out = append(out, iconWarning+" "+name+" keeps getting new versions before one is "+plural(l.Policy.WaitDays, "day")+" old, so ddum asks instead of waiting on.")
 		}
 		if l.U.UnverifiedOrigin {
 			out = append(out, iconWarning+" "+name+"'s running image is not in this repository. If it is a local build, approving replaces it with the registry's image.")
-		} else if l.U.AutoFailed && l.Reason == "" {
-			out = append(out, iconWarning+" "+name+" failed its automatic deploy, so it waits for approval. A newer release deploys automatically.")
+		} else if l.U.AutoFailed && l.Reason == "" && l.Policy.Mode == domain.ModeAutomatic {
+			out = append(out, iconWarning+" "+name+" failed its automatic deploy or was rolled back, so it waits for approval. A newer release deploys automatically.")
 		} else if src := l.Policy.Source[domain.FieldMode]; l.Policy.Mode == domain.ModeAutomatic && src != domain.SourceDefault && src != domain.LevelGlobal {
 			out = append(out, iconAutomatic+" "+name+" updates automatically ("+src+" policy)")
 		}
@@ -252,6 +256,16 @@ func lineNotes(v scopeView) []string {
 		}
 	}
 	return out
+}
+
+// waitNote says until when an update waits, and what happens then.
+func waitNote(l updateLine) string {
+	then := "is announced"
+	if l.Policy.Mode == domain.ModeAutomatic && !l.U.AutoFailed {
+		then = "deploys"
+	}
+	return fmt.Sprintf("%s %s, when it is %s old (wait_days, set at %s)", then, relTime(l.Wait.Until),
+		plural(l.Policy.WaitDays, "day"), l.Policy.Source[domain.FieldWaitDays])
 }
 
 // releaseLinks lists release notes as links: "📝 web · db".

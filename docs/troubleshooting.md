@@ -159,21 +159,21 @@ ddum never updates its agents (they are protected), so after a release you updat
 
 ## A deploy failed
 
-The result message, **❌ Deploy failed · <stack>**, shows a code under **Why**. `/history show` adds the steps and the tail of the command output.
+The result message, **❌ Deploy failed · <stack>**, shows a code under **Why**, and the container's last log lines when the new container started and then failed. `/history show` adds the steps and the tail of the command output.
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `pull_failed` | The new image could not be pulled. Nothing was changed. | Check the registry and credentials on that host (`docker pull` there). |
 | `digest_mismatch` | The pulled image was not the approved digest. Nothing was recreated. | The tag moved during the deploy. Run `/update check` and approve again. |
 | `deploy_failed` | `docker compose up`, or the Portainer redeploy, failed. | Read the output tail. Use **Roll back** if offered. |
-| `verify_failed` | The container did not end up running the approved image, or was not healthy and stable within the verify timeout. | Check the container's logs. Use **Roll back**. To give slow starters more time, raise `verify_timeout_seconds` with `/policy set`. |
+| `verify_failed` | The container did not end up running the approved image, or was not healthy and stable within the verify timeout. | Read the log lines on the card. Use **Roll back**. To give slow starters more time, raise `verify_timeout_seconds` with `/policy set`. |
 | `unsafe` | The agent refused the command under its safety rules. | Usually the stack changed between approval and deploy, for example a different image repository or a removed service. Run `/update check`. If it persists, the log shows which rule. |
 | `unsupported`, `ineligible` | The agent cannot do this on that stack, and changed nothing. | The reason says why. See [an update is Held](#an-update-is-held), or [recreating a service "would change it"](#recreating-a-service-would-change-it). |
 | `interrupted` | The agent restarted mid-deploy, was replaced or removed, or lost its data volume and no longer knows the operation (reported after 10 minutes). | Check the stack, then roll back or run `/update check`. |
 
 With `auto_rollback` on, which is the default for automatic updates, a failed deploy is rolled back by itself: **↩️ Rollback queued**.
 
-A failed automatic deploy is not tried again. The update then waits for your approval, whatever the policy says, and its card says why. A newer release deploys automatically as usual.
+A failed automatic deploy is not tried again, and neither is a version you rolled back. The update then waits for your approval, whatever the policy says, and its card says why. A newer release deploys automatically as usual.
 
 If `docker compose up` fails and no container changed, ddum puts the Compose file back as it was.
 

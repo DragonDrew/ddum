@@ -21,7 +21,8 @@ func TestResolvePolicyPerField(t *testing.T) {
 		t.Fatalf("effective = %+v", e)
 	}
 	want := map[string]string{FieldMode: LevelStack, FieldTagTrack: LevelHost, FieldAutoRollback: SourceFromMode,
-		FieldVerifyTimeout: LevelGlobal, FieldVerifyStable: LevelContainer, FieldTagPattern: SourceDefault}
+		FieldVerifyTimeout: LevelGlobal, FieldVerifyStable: LevelContainer, FieldTagPattern: SourceDefault,
+		FieldWaitDays: SourceDefault, FieldWatchHours: SourceDefault}
 	if !reflect.DeepEqual(e.Source, want) {
 		t.Fatalf("sources = %v, want %v", e.Source, want)
 	}

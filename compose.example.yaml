@@ -17,7 +17,7 @@ services:
 
   # Discord bot, and the API the agents report to.
   ddum-bot:
-    image: ghcr.io/dragondrew/ddum-bot:0.11.0
+    image: ghcr.io/dragondrew/ddum-bot:0.15.0
     restart: unless-stopped
     labels:
       ddum.self: "bot"          # marks ddum's own container; the agent updates it, after confirmation
@@ -44,6 +44,7 @@ services:
       COMMAND_LEASE_SECONDS: ${COMMAND_LEASE_SECONDS:-120}
       COMMAND_EXPIRY_MINUTES: ${COMMAND_EXPIRY_MINUTES:-60}
       STACK_MISSING_GRACE_HOURS: ${STACK_MISSING_GRACE_HOURS:-24}
+      MENTION_DISCORD_IDS: ${MENTION_DISCORD_IDS:-}   # empty: everyone in AUTHORIZED_DISCORD_IDS
       NOTIFY_INDIVIDUAL_LIMIT: ${NOTIFY_INDIVIDUAL_LIMIT:-5}
       REGISTRY_CHECK_INTERVAL: ${REGISTRY_CHECK_INTERVAL:-6h}
       REGISTRY_CONCURRENCY_PER_HOST: ${REGISTRY_CONCURRENCY_PER_HOST:-4}
@@ -52,13 +53,13 @@ services:
 
   # This host's agent. Finds the stacks here and applies the updates you approve.
   ddum-agent:
-    image: ghcr.io/dragondrew/ddum-agent:0.11.0
+    image: ghcr.io/dragondrew/ddum-agent:0.15.0
     restart: unless-stopped
     depends_on:
       ddum-bot:
         condition: service_healthy
     labels:
-      ddum.self: "agent"        # protected: ddum never updates an agent itself
+      ddum.self: "agent"        # an update of the agent is offered on its own
     environment:
       # Where the bot is, and the shared key
       BOT_URL: ${BOT_URL:-http://ddum-bot:8080}
@@ -85,6 +86,7 @@ services:
       # Agent behaviour, if you change the defaults in .env
       POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
       INVENTORY_INTERVAL_SECONDS: ${INVENTORY_INTERVAL_SECONDS:-300}
+      SHARE_LOGS: ${SHARE_LOGS:-true}
       SNAPSHOT_RETENTION_COUNT: ${SNAPSHOT_RETENTION_COUNT:-3}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock   # full control of this host's Docker

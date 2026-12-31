@@ -95,6 +95,7 @@ type Checker struct {
 
 	running     atomic.Bool
 	lastRefresh time.Time
+	waited      map[string]bool // updates whose ended wait was acted on
 
 	metaMu sync.Mutex
 	meta   map[string]metaEntry // repository → release metadata
@@ -123,7 +124,7 @@ const maxRateLimitWait = 15 * time.Minute
 
 // Run schedules checks until ctx ends. The first check runs shortly after
 // startup if the last one is older than Interval; later ones every
-// Interval ±10 %. Snooze expiry is swept every minute.
+// Interval ±10 %. Snooze expiry and wait_days are swept every minute.
 func (c *Checker) Run(ctx context.Context) {
 	next := c.Now().Add(30 * time.Second)
 	if last, found, err := LastCheck(ctx, c.Store); err == nil && found {
@@ -141,6 +142,7 @@ func (c *Checker) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 		c.sweepSnoozes(ctx)
+		c.sweepWaits(ctx)
 		if c.Now().Before(next) {
 			continue
 		}
@@ -182,6 +184,52 @@ func (c *Checker) sweepSnoozes(ctx context.Context) {
 	}
 	if len(expired) > 0 && c.Notify != nil {
 		c.Notify.SnoozeExpired(ctx, expired)
+	}
+}
+
+// sweepWaits announces updates whose wait_days have passed, or lets the
+// policy engine deploy them, without waiting for the next check. Each
+// update is acted on once; anything that doesn't go through is left to the
+// next check, like any other new update.
+func (c *Checker) sweepWaits(ctx context.Context) {
+	ups, err := c.Store.Updates(ctx, store.UpdateFilter{Statuses: []string{store.StatusDetected}, Visible: true, Unnotified: true}, c.Now())
+	if err != nil || len(ups) == 0 {
+		if err != nil {
+			c.Log.Error("wait_days sweep", "err", err)
+		}
+		return
+	}
+	policies, err := c.Store.Policies(ctx)
+	if err != nil {
+		c.Log.Error("wait_days sweep", "err", err)
+		return
+	}
+	over := false
+	for _, u := range ups {
+		ctr, err := c.Store.Container(ctx, u.ContainerID)
+		if err != nil {
+			continue
+		}
+		eff := domain.ResolvePolicy(store.Chain(policies, ctr.HostID, ctr.StackID, ctr.GroupID, ctr.ID), domain.LabelIgnore(ctr.DdumLabels))
+		w := store.WaitOf(u, ctr, eff)
+		// Until is zero without a wait, and an ignored container has nothing to announce.
+		if w.Until.IsZero() || w.Waiting || eff.Mode == domain.ModeIgnore || c.waited[u.ID] {
+			continue
+		}
+		if c.waited == nil {
+			c.waited = map[string]bool{}
+		}
+		c.waited[u.ID] = true
+		over = true
+	}
+	if !over {
+		return
+	}
+	if c.Notify != nil {
+		c.Notify.NotifyNewUpdates(ctx)
+	}
+	if c.AfterCheck != nil {
+		c.AfterCheck()
 	}
 }
 

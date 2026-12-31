@@ -23,6 +23,7 @@ type updateLine struct {
 	Policy domain.EffectivePolicy
 	State  string
 	Reason string // why Held
+	Wait   domain.Wait
 }
 
 // scopeView is the pending updates of one scope: a stack, or
@@ -56,19 +57,35 @@ func (v scopeView) Name() string {
 }
 
 // approvable reports whether Approve can do anything: some update is pending
-// approval (manual, not held, not snoozed). Automatic, held, protected, and
-// snoozed members alone leave the button disabled.
+// approval (manual, not held, not snoozed) or waiting out its wait_days.
+// Automatic, held, protected, and snoozed members alone leave the button
+// disabled.
 func (v scopeView) approvable() bool {
 	if v.Kind == "group" {
 		// A group is approved whole, whatever its members' modes.
 		return v.ManualOK && len(v.offerLines()) > 0
 	}
+	return v.has(domain.StatePending) || v.has(domain.StateWaiting)
+}
+
+// has reports whether some update is in a state.
+func (v scopeView) has(state string) bool {
 	for _, l := range v.Lines {
-		if l.State == domain.StatePending {
+		if l.State == state {
 			return true
 		}
 	}
 	return false
+}
+
+// skipsWait reports whether Approve would deploy updates ahead of their
+// wait_days. A stack's button leaves waiting updates out while
+// anything else can be approved; a group is approved whole.
+func (v scopeView) skipsWait() bool {
+	if v.Kind == "group" {
+		return v.Headline == domain.StateWaiting
+	}
+	return v.has(domain.StateWaiting) && !v.has(domain.StatePending)
 }
 
 // snoozable returns the lines a Snooze button may act on.
@@ -88,7 +105,7 @@ func facts(u store.Update, c store.Container, eff domain.EffectivePolicy) domain
 		Kind: u.Kind, Mode: eff.Mode, Snoozed: u.Snoozed(), Protected: c.Protected,
 		DeploySupported: c.StackDeploySupported, DeployReason: c.StackDeployReason,
 		HostApproved: c.HostApproval == domain.ApprovalApproved, HostOnline: c.HostConnectivity == domain.Online,
-		AutoFailed: u.AutoFailed,
+		AutoFailed: u.AutoFailed, Wait: store.WaitOf(u, c, eff),
 	}
 	if c.TagChange != nil {
 		f.TagChangeSupported, f.TagChangeReason = c.TagChange.Supported, c.TagChange.Reason
@@ -99,11 +116,12 @@ func facts(u store.Update, c store.Container, eff domain.EffectivePolicy) domain
 // lineFor resolves policy and state for one update.
 func lineFor(u store.Update, c store.Container, policies map[store.PolicyKey]domain.PolicyFields) updateLine {
 	eff := domain.ResolvePolicy(store.Chain(policies, c.HostID, c.StackID, c.GroupID, c.ID), domain.LabelIgnore(c.DdumLabels))
-	state, reason := domain.UpdateState(facts(u, c, eff))
+	f := facts(u, c, eff)
+	state, reason := domain.UpdateState(f)
 	if u.Status == store.StatusApproved || u.Status == store.StatusDeploying {
 		state, reason = domain.StateDeploying, ""
 	}
-	return updateLine{U: u, C: c, Policy: eff, State: state, Reason: reason}
+	return updateLine{U: u, C: c, Policy: eff, State: state, Reason: reason, Wait: f.Wait}
 }
 
 // loadLines returns display lines for detected (or, with f.Statuses, other),
@@ -202,11 +220,20 @@ func familiar(ref string) string {
 }
 
 // offerLines are the updates an offer covers: for a stack its unsnoozed
-// pending updates; for a group every actionable member update, snoozed ones
+// pending updates, or the waiting ones when nothing else can be approved; for a group every actionable member update, snoozed ones
 // included, since a group offer must show them all.
 func (v scopeView) offerLines() []updateLine {
 	if v.Kind != "group" {
-		return v.snoozable()
+		if !v.has(domain.StatePending) {
+			return v.snoozable()
+		}
+		var out []updateLine
+		for _, l := range v.snoozable() {
+			if !l.Wait.Waiting {
+				out = append(out, l)
+			}
+		}
+		return out
 	}
 	var out []updateLine
 	for _, l := range v.Lines {
@@ -274,6 +301,8 @@ func loadGroupScope(ctx context.Context, db *store.Store, groupID string, now ti
 		v.Headline = domain.StateHeld
 	case ev.Snoozed:
 		v.Headline = domain.StateSnoozed // for a group, any snoozed member
+	case ev.Waiting:
+		v.Headline = domain.StateWaiting // likewise: a group goes together
 	default:
 		v.Headline = domain.ScopeState(states)
 	}

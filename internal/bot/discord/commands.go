@@ -27,6 +27,8 @@ const (
 	optInto           = "into"
 	optCron           = "cron"
 	optTagPattern     = "tag_pattern"
+	optWaitDays       = "wait_days"
+	optWatchHours     = "watch_hours"
 )
 
 // Commands returns the slash commands registered at startup.
@@ -111,6 +113,7 @@ func Commands() []*discordgo.ApplicationCommand {
 			sub("show", "One operation, with its events and output", pick(optOperation, "Operation", true)),
 		),
 		cmd("policy", "Update policies (global, host, stack, group, container)",
+			sub("list", "Every policy that is set, in one place"),
 			sub("show", "Show the effective policy and which level set each field",
 				choices(optScope, "Level", true, scopeChoices...), pick(optTarget, "Host, stack, group, or container (not for global)", false)),
 			sub("set", "Set policy fields at one level",
@@ -121,10 +124,13 @@ func Commands() []*discordgo.ApplicationCommand {
 				number(optVerifyTimeout, "Seconds to wait for a healthy container (10-1800)", 10, 1800),
 				number(optVerifyStable, "Seconds a container must stay up without a health check (0-600)", 0, 600),
 				&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: optTagPattern,
-					Description: "Regex for unusual tags, with a version group: 14-vectorchord(?P<version>[0-9.]+)-.*", MaxLength: 200}),
+					Description: "Regex for unusual tags, with a version group: 14-vectorchord(?P<version>[0-9.]+)-.*", MaxLength: 200},
+				number(optWaitDays, "Hold a new version until it is this many days old (0-30, 0 = off)", 0, 30),
+				number(optWatchHours, "Hours to watch updated containers for trouble (0-168, 0 = off)", 0, 168)),
 			sub("clear", "Clear policy fields at one level so they inherit again",
 				choices(optScope, "Level", true, scopeChoices...), pick(optTarget, "Host, stack, group, or container (not for global)", false),
-				choices(optField, "Only this field (default: all)", false, "mode", "tag_track", "auto_rollback", "verify_timeout_seconds", "verify_stable_seconds", "tag_pattern")),
+				choices(optField, "Only this field (default: all)", false, "mode", "tag_track", "auto_rollback", "verify_timeout_seconds", "verify_stable_seconds", "tag_pattern",
+					"wait_days", "watch_hours")),
 		),
 		cmd("purge", "Remove rollback images that can no longer be used",
 			sub("run", "Preview and remove them now (confirms first)"),

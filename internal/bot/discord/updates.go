@@ -91,8 +91,12 @@ func (r *Router) updateList(ctx context.Context, it Interaction) Response {
 			ls = append(ls, fmt.Sprintf("\n%s **%s** · %s", iconUpdates, escape(l.U.StackName), escape(l.U.HostName)))
 			lastStack = l.U.StackID
 		}
-		ls = append(ls, fmt.Sprintf("%s %s %s", stateIcon(l.State), escape(l.C.DisplayName),
-			change(l.U.CurrentRef, l.U.CurrentDigest, l.U.TargetRef, l.U.TargetDigest)))
+		item := fmt.Sprintf("%s %s %s", stateIcon(l.State), escape(l.C.DisplayName),
+			change(l.U.CurrentRef, l.U.CurrentDigest, l.U.TargetRef, l.U.TargetDigest))
+		if l.State == domain.StateWaiting {
+			item += " · waits, ends " + relTime(l.Wait.Until)
+		}
+		ls = append(ls, item)
 		shown++
 	}
 	if shown == 0 {
@@ -108,7 +112,15 @@ func (r *Router) updateList(ctx context.Context, it Interaction) Response {
 	if hidden > 0 {
 		e.Footer = footer(plural(hidden, "snoozed update") + " hidden")
 	}
-	return reply(Message{Embeds: []*discordgo.MessageEmbed{e}})
+	m := Message{Embeds: []*discordgo.MessageEmbed{e}}
+	if stackID == "" {
+		views, err := pendingViews(ctx, r.Store, hostID, r.Now())
+		if err != nil {
+			return r.internalError("list updates", err)
+		}
+		m.Components = approveAllRow(views, hostID)
+	}
+	return reply(m)
 }
 
 func (r *Router) updateShow(ctx context.Context, it Interaction) Response {
@@ -153,6 +165,9 @@ func (r *Router) updateShow(ctx context.Context, it Interaction) Response {
 	if u.Snoozed() {
 		e.Fields = append(e.Fields, field("Snoozed", describeUntil(u.SnoozeUntil), false))
 	}
+	if u.Status == store.StatusDetected && l.State == domain.StateWaiting {
+		e.Fields = append(e.Fields, field("Waiting", "It "+waitNote(l)+". **Approve now** skips the wait.", false))
+	}
 	m := Message{Embeds: []*discordgo.MessageEmbed{e}}
 	if u.Status == store.StatusDetected && !u.Snoozed() {
 		offer, err := r.Store.CreateOffer(ctx, "stack", u.StackID, []store.OfferItem{{UpdateID: u.ID, TargetDigest: u.TargetDigest}}, "command", r.Now())
@@ -160,7 +175,7 @@ func (r *Router) updateShow(ctx context.Context, it Interaction) Response {
 			return r.internalError("create offer", err)
 		}
 		m.Components = []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: "Approve", Style: discordgo.SuccessButton, Emoji: &discordgo.ComponentEmoji{Name: "✅"},
+			discordgo.Button{Label: approveLabel(l.State == domain.StateWaiting), Style: discordgo.SuccessButton, Emoji: &discordgo.ComponentEmoji{Name: "✅"},
 				CustomID: customID(actApprove, offer), Disabled: l.Reason != ""},
 			discordgo.Button{Label: "Schedule", Style: discordgo.PrimaryButton, Emoji: &discordgo.ComponentEmoji{Name: "⏰"},
 				CustomID: customID(actSchedule, offer), Disabled: l.Reason != ""},

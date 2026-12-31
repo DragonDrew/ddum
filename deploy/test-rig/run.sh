@@ -31,7 +31,7 @@ cleanup() {
 	log "cleaning up"
 	# By project name, so this works even when $RIG is already gone.
 	docker compose -p ddum-rig down -v --remove-orphans >/dev/null 2>&1 || true
-	for p in rigapp grpa grpb manualapp shellenv outside; do docker compose -p "$p" down --remove-orphans >/dev/null 2>&1 || true; done
+	for p in rigapp grpa grpb manualapp shellenv outside waiter looper batcha batchb; do docker compose -p "$p" down --remove-orphans >/dev/null 2>&1 || true; done
 	docker rm -f ddum-rig-lookalike >/dev/null 2>&1 || true
 	docker rm -f ddum-rig-registry >/dev/null 2>&1 || true
 	# Images the rig built, by ID, so the rollback pins its agent made of
@@ -336,6 +336,61 @@ push out 1.1.0 v2 >/dev/null
 grep -q "rig/out:1.0.0" "$RIG/stacks/outside/compose.yaml" || fail "the refused deploy edited the file"
 rm -f "$OUTSIDE_ENV"
 echo "ok: refused, and the reason is on the card"
+
+log "wait_days holds a new version back, and approving it skips the wait"
+push waiter 1.0.0 v1 >/dev/null
+mkdir -p "$RIG/stacks/waiter"
+WAITER="$RIG/stacks/waiter/compose.yaml"
+printf 'name: waiter\nservices:\n  svc:\n    image: %s/rig/waiter:1.0.0\n' "$REGNAME" >"$WAITER"
+docker compose -f "$WAITER" up -d --quiet-pull >/dev/null
+sleep 8 # the agent reports the new stack
+WAITER_ID=$("$DRIVER" pick policy set target scope=stack target=waiter)
+"$DRIVER" cmd policy set scope=stack "target=$WAITER_ID" wait_days=2 mode=automatic | grep -q "2 days" || fail "wait_days was not set"
+WAIT2=$(push waiter 1.1.0 v2)
+"$DRIVER" check | grep -q "held until old enough" || fail "the check does not say an update waits"
+sleep 8 # time for a wrong message or automatic deploy
+"$DRIVER" cmd update list "stack=$WAITER_ID" | grep -q "waits, ends" || fail "the update is not listed as waiting"
+! "$DRIVER" messages | grep -q "Updates for waiter" || fail "a waiting update was announced"
+grep -q "rig/waiter:1.0.0" "$WAITER" || fail "a waiting update was deployed"
+UPDATE_ID=$("$DRIVER" pick update approve update update=waiter)
+"$DRIVER" approve-one waiter "$UPDATE_ID"
+gcheck waiter svc "$WAIT2"
+echo "ok: held back, then deployed when approved"
+
+log "a container that keeps restarting after its update is reported, and its Roll back works"
+push looper 1.0.0 v1 >/dev/null
+mkdir -p "$RIG/stacks/looper"
+LOOPER="$RIG/stacks/looper/compose.yaml"
+printf 'name: looper\nservices:\n  svc:\n    image: %s/rig/looper:1.0.0\n    restart: always\n    environment:\n      DB_PASSWORD: rigsecret1\n' "$REGNAME" >"$LOOPER"
+docker compose -f "$LOOPER" up -d --quiet-pull >/dev/null
+sleep 8
+printf 'FROM busybox:1.37\nLABEL ddum.rig=1\nCMD ["sh","-c","echo connecting with $DB_PASSWORD; echo rig boom >&2; sleep 8"]\n' >"$RIG/images/Dockerfile" # passes its checks, then exits
+docker build -q -t "$REGNAME/rig/looper:1.1.0" "$RIG/images" >/dev/null
+docker push -q "$REGNAME/rig/looper:1.1.0" >/dev/null
+"$DRIVER" deploy looper >/dev/null
+"$DRIVER" trouble looper "rig boom" | tee "$RIG/trouble.txt"
+grep -q "connecting with \*\*\*" "$RIG/trouble.txt" || fail "the log is missing or its secret is not masked"
+! grep -q rigsecret1 "$RIG/trouble.txt" || fail "a secret from the container's environment reached Discord"
+grep -q "rig/looper:1.0.0" "$LOOPER" || fail "the rollback did not put the tag back"
+echo "ok: reported once with its log, the secret masked, and rolled back from the report"
+
+log "Approve all deploys every pending stack, each on its own"
+for s in batcha batchb; do
+	push "$s" 1.0.0 v1 >/dev/null
+	mkdir -p "$RIG/stacks/$s"
+	printf 'name: %s\nservices:\n  svc:\n    image: %s/rig/%s:1.0.0\n' "$s" "$REGNAME" "$s" >"$RIG/stacks/$s/compose.yaml"
+	docker compose -f "$RIG/stacks/$s/compose.yaml" up -d --quiet-pull >/dev/null
+done
+sleep 8
+BATCHA=$(push batcha 1.1.0 v2)
+BATCHB=$(push batchb 1.1.0 v2)
+"$DRIVER" approve-all batcha batchb | tee "$RIG/all.txt"
+grep -q "looper): this version failed or was rolled back before" "$RIG/all.txt" || fail "Approve all does not leave out the version that was rolled back"
+grep -q "rig/looper:1.0.0" "$LOOPER" || fail "Approve all brought a rolled-back version back"
+gcheck batcha svc "$BATCHA"
+gcheck batchb svc "$BATCHB"
+"$DRIVER" cmd policy list | grep -q "waiter" || fail "/policy list does not show the policy set on waiter"
+echo "ok: both deployed from one approval"
 
 log "An image's own labels cannot take over a stack"
 printf 'FROM busybox:1.37\nLABEL ddum.rig=1 com.docker.compose.project=manualapp com.docker.compose.service=svc com.docker.compose.container-number=2\nCMD ["sleep","600"]\n' >"$RIG/images/Dockerfile"

@@ -26,6 +26,7 @@ type Config struct {
 	DiscordGuildID        string   `env:"DISCORD_GUILD_ID,required,notEmpty"`
 	NotificationChannelID string   `env:"NOTIFICATION_CHANNEL_ID,required,notEmpty"`
 	AuthorizedDiscordIDs  []string `env:"AUTHORIZED_DISCORD_IDS,required,notEmpty" envSeparator:","`
+	MentionDiscordIDs     []string `env:"MENTION_DISCORD_IDS" envSeparator:","` // who problems notify; default: the authorized users, "none": nobody
 	AgentSharedKey        string   `env:"AGENT_SHARED_KEY,required,notEmpty"`
 
 	DatabasePath  string `env:"DATABASE_PATH" envDefault:"/data/ddum.db"`
@@ -103,6 +104,23 @@ func (c *Config) validate() error {
 	c.AuthorizedDiscordIDs = ids
 	if len(ids) == 0 {
 		add("AUTHORIZED_DISCORD_IDS must list at least one Discord user ID")
+	}
+	switch v := strings.TrimSpace(strings.Join(c.MentionDiscordIDs, ",")); {
+	case v == "":
+		c.MentionDiscordIDs = ids
+	case strings.EqualFold(v, "none"):
+		c.MentionDiscordIDs = nil
+	default:
+		var who []string
+		for _, id := range c.MentionDiscordIDs {
+			if id = strings.TrimSpace(id); id == "" {
+				continue
+			} else if !isSnowflake(id) {
+				add("MENTION_DISCORD_IDS: %q is not a Discord user ID (use none to notify nobody)", id)
+			}
+			who = append(who, id)
+		}
+		c.MentionDiscordIDs = who
 	}
 	if len(c.AgentSharedKey) < protocol.MinSharedKeyLength {
 		add("AGENT_SHARED_KEY must be at least %d characters (got %d)", protocol.MinSharedKeyLength, len(c.AgentSharedKey))

@@ -129,6 +129,8 @@ type ContainerOutcome struct {
 	NewDigest   string `json:"new_digest,omitempty"`
 	DockerID    string `json:"docker_id,omitempty"`
 	Message     string `json:"message,omitempty"`
+	// Logs is the end of a failed container's log.
+	Logs string `json:"logs,omitempty"`
 }
 
 // SnapshotRef names the snapshot an operation created.

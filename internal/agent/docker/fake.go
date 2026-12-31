@@ -31,6 +31,8 @@ type Fake struct {
 	// the container IDs ContainerRunning reports as running.
 	Helpers map[string][]string
 	Running map[string]bool
+	// Output is what Logs returns, by container ID.
+	Output map[string]string
 }
 
 var _ Engine = (*Fake)(nil)
@@ -184,6 +186,13 @@ func (f *Fake) StartHelper(_ context.Context, from string, cmd []string, _ map[s
 	}
 	f.Running[id] = true
 	return id, nil
+}
+
+// Logs implements Engine.
+func (f *Fake) Logs(_ context.Context, id string, _ int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Output[id], f.Err
 }
 
 // ContainerRunning implements Engine.

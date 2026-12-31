@@ -2,6 +2,25 @@
 
 What changed in each release, and what to do about it.
 
+## 0.15.0 (2026-12-31)
+
+**Upgrading:** update the bot, then the agents. Older agents keep working, but only 0.15 agents send log lines. ddum now mentions you when something goes wrong; set `MENTION_DISCORD_IDS: none` on the bot if you don't want that. Log lines of failed containers now go to Discord; set `SHARE_LOGS: "false"` on an agent to keep them on its host. Migration 11 runs at start-up; the bot copies the database to `ddum.db.before-schema-11` first.
+
+- **Wait before updating:** `/policy set wait_days:3` holds new versions back until they are that old, so a bad release has time to be fixed. No message and no automatic deploy until then; a newer version meanwhile means one message, not two. `/update approve` or **Approve now** skips the wait. Off by default.
+- **Watch after updating:** ddum watches each container it updates for 24 hours (`watch_hours`), and posts a message with a **Roll back** button if one becomes unhealthy or keeps restarting. It never rolls back by itself. On by default; `/policy set scope:global watch_hours:0` turns it off.
+- **Approve all:** `/update list`, the summary message and each host's list have an **Approve all** button. It shows exactly what would be deployed and asks first. One card then follows every deploy, and can cancel those that haven't started. Snoozed, waiting, held and automatic updates, versions that failed or were rolled back before, and ddum's own updates are left out.
+- **Logs with failures:** a failed update, or trouble after one, shows the container's last 20 log lines, so you can often see why without opening a terminal. Known secrets are masked on the host first. `SHARE_LOGS: "false"` on an agent turns this off.
+- **Mentions for problems:** ddum mentions you when an update fails, when a container has trouble after one, and when a host goes offline (except in maintenance mode), and at no other time. `MENTION_DISCORD_IDS` says whom; by default everyone in `AUTHORIZED_DISCORD_IDS`.
+- **Old cards are tidied:** when a newer version is posted, the stack's earlier message loses its buttons and links to the new one.
+- **`/policy list`** shows every policy you have set, in one place.
+
+### Fixes
+
+- **A version you rolled back isn't deployed again by itself.** With an automatic policy, rolling back an update that had deployed successfully put the same version straight back. It now waits for your approval; a newer version still deploys automatically.
+- **Docs:** the examples used 0.11.0 images, and the operator guide still said shared tag variables aren't supported.
+
+Dependencies: modernc.org/sqlite 1.64.0.
+
 ## 0.14.1 (2026-12-31)
 
 A security update for the Go standard library and `golang.org/x/net`.

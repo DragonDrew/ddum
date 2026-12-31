@@ -149,6 +149,44 @@ func TestDeployEndToEndInProcess(t *testing.T) {
 	if len(r.notes.finished) != 1 {
 		t.Fatalf("finished notices = %d, want 1", len(r.notes.finished))
 	}
+
+	// The container then keeps restarting: the bot asks the agent for its log
+	// on the next poll, and only an agent that offers logs is asked.
+	loop.InventoryInterval = time.Second
+	r.clock.Add(time.Minute)
+	loop.Step(ctx)
+	if _, err := r.db.SweepWatches(ctx, r.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	fake.Update(func(l []docker.Container, i map[string]docker.Image) ([]docker.Container, map[string]docker.Image) {
+		l[0].RestartCount += 5
+		l[0].Env = []string{"DB_PASSWORD=hunter2"}
+		return l, i
+	})
+	fake.Output = map[string]string{"web-recreated": "login hunter2 refused\n"}
+	x.ShareLogs, loop.Logs = true, x.Logs
+	r.clock.Add(time.Minute)
+	loop.Step(ctx)
+	if ops, err := r.db.SweepWatches(ctx, r.clock.Now()); err != nil || len(ops) != 1 {
+		t.Fatalf("sweep: %v %v", ops, err)
+	}
+	logs := func() string {
+		t.Helper()
+		r.clock.Add(time.Second)
+		loop.Step(ctx)
+		bad, err := r.db.TroubledBy(ctx, opID)
+		if err != nil || len(bad) != 1 {
+			t.Fatalf("troubled: %+v %v", bad, err)
+		}
+		return bad[0].Logs
+	}
+	if got := logs(); got != "" {
+		t.Fatalf("an agent without the capability sent %q", got)
+	}
+	loop.Capabilities = append(loop.Capabilities, protocol.CapContainerLogs)
+	if got := logs(); got != "login *** refused" {
+		t.Fatalf("log = %q", got)
+	}
 }
 
 func mustResolve(t *testing.T, p string) string {

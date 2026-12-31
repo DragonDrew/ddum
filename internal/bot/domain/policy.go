@@ -30,7 +30,12 @@ const (
 	FieldVerifyTimeout = "verify_timeout_seconds"
 	FieldVerifyStable  = "verify_stable_seconds"
 	FieldTagPattern    = "tag_pattern" // a regular expression with a version group
+	FieldWaitDays      = "wait_days"   // how old a version must be to be offered
+	FieldWatchHours    = "watch_hours" // how long an updated container is watched
 )
+
+// DefaultWatchHours is watch_hours where no level sets it.
+const DefaultWatchHours = 24
 
 // Sources reported for fields not set by any policy row.
 const (
@@ -47,6 +52,8 @@ type PolicyFields struct {
 	VerifyTimeout *int
 	VerifyStable  *int
 	TagPattern    *string // "" set at a level clears an inherited pattern
+	WaitDays      *int    // 0: offer at once
+	WatchHours    *int    // 0: don't watch
 }
 
 // PolicyLevel is the policy row (possibly empty) at one level.
@@ -63,6 +70,8 @@ type EffectivePolicy struct {
 	VerifyTimeout int
 	VerifyStable  int
 	TagPattern    string // "" for none
+	WaitDays      int
+	WatchHours    int
 	Source        map[string]string
 }
 
@@ -72,10 +81,11 @@ type EffectivePolicy struct {
 // forces mode ignore and cannot be overridden from Discord.
 func ResolvePolicy(chain []PolicyLevel, labelIgnore bool) EffectivePolicy {
 	e := EffectivePolicy{
-		Mode: ModeManual, TagTrack: TrackAny, VerifyTimeout: 120, VerifyStable: 30,
+		Mode: ModeManual, TagTrack: TrackAny, VerifyTimeout: 120, VerifyStable: 30, WatchHours: DefaultWatchHours,
 		Source: map[string]string{
 			FieldMode: SourceDefault, FieldTagTrack: SourceDefault, FieldAutoRollback: SourceFromMode,
 			FieldVerifyTimeout: SourceDefault, FieldVerifyStable: SourceDefault, FieldTagPattern: SourceDefault,
+			FieldWaitDays: SourceDefault, FieldWatchHours: SourceDefault,
 		},
 	}
 	var autoRollback *bool
@@ -98,6 +108,12 @@ func ResolvePolicy(chain []PolicyLevel, labelIgnore bool) EffectivePolicy {
 		}
 		if f.TagPattern != nil {
 			e.TagPattern, e.Source[FieldTagPattern] = *f.TagPattern, l.Level
+		}
+		if f.WaitDays != nil {
+			e.WaitDays, e.Source[FieldWaitDays] = *f.WaitDays, l.Level
+		}
+		if f.WatchHours != nil {
+			e.WatchHours, e.Source[FieldWatchHours] = *f.WatchHours, l.Level
 		}
 	}
 	if labelIgnore {
@@ -186,6 +202,7 @@ const (
 	StateDeploying  = "Deploying"
 	StateHeld       = "Held"
 	StateSnoozed    = "Snoozed"
+	StateWaiting    = "Waiting" // younger than wait_days
 	StatePending    = "Pending approval"
 	StateAutomatic  = "Automatic"
 	StateIgnored    = ""
@@ -193,6 +210,7 @@ const (
 	stateRankHeld   = 4
 	stateRankSnooze = 5
 	stateRankOther  = 6
+	stateRankWait   = 7
 )
 
 // UpdateFacts are the inputs to an update's displayed state.
@@ -207,9 +225,10 @@ type UpdateFacts struct {
 	DeployReason       string
 	HostApproved       bool
 	HostOnline         bool
-	// AutoFailed: an automatic deployment of this update failed, so it now
-	// waits for a user.
+	// AutoFailed: an automatic deployment of this update failed, or it
+	// was rolled back, so it now waits for a user.
 	AutoFailed bool
+	Wait       Wait // against wait_days
 }
 
 // UpdateState returns the displayed state of one update and, when Held, why.
@@ -233,7 +252,9 @@ func UpdateState(f UpdateFacts) (state, reason string) {
 		return StateHeld, "manual update required (" + r + ")"
 	case f.Snoozed:
 		return StateSnoozed, ""
-	case f.Mode == ModeAutomatic && !f.AutoFailed:
+	case f.Wait.Waiting:
+		return StateWaiting, ""
+	case f.Mode == ModeAutomatic && !f.AutoFailed && !f.Wait.TooNew:
 		return StateAutomatic, ""
 	}
 	return StatePending, ""
@@ -241,7 +262,7 @@ func UpdateState(f UpdateFacts) (state, reason string) {
 
 // ScopeState is a stack's headline state: Held if any update is Held,
 // Snoozed if every non-ignored update is snoozed, otherwise the first
-// remaining state.
+// remaining state, with Waiting last.
 func ScopeState(states []string) string {
 	best, rank := "", 99
 	allSnoozed, any := true, false
@@ -259,6 +280,9 @@ func ScopeState(states []string) string {
 			r = stateRankHeld
 		case StateSnoozed:
 			r = stateRankSnooze
+		case StateWaiting:
+			r = stateRankWait
+			allSnoozed = false
 		default:
 			allSnoozed = false
 		}

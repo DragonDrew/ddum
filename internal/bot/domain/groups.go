@@ -19,6 +19,7 @@ type MemberFacts struct {
 	Snoozed   bool
 	Protected bool
 	Held      string // why this member's update is held, or ""
+	Wait      Wait   // against wait_days
 }
 
 // GroupEvaluation is the outcome of the group-scope rules.
@@ -35,6 +36,9 @@ type GroupEvaluation struct {
 	// Snoozed reports that some member's update is snoozed, which holds the
 	// group's automatic deployment (state Snoozed).
 	Snoozed bool
+	// Waiting reports that some member's update is not announced yet because
+	// of wait_days; TooNew, that one is too new to deploy automatically.
+	Waiting, TooNew bool
 }
 
 // EvaluateGroup applies the coupling rules of a group scope. Ignored and
@@ -53,6 +57,8 @@ func EvaluateGroup(members []MemberFacts) GroupEvaluation {
 		if m.Snoozed {
 			ev.Snoozed = true
 		}
+		ev.Waiting = ev.Waiting || m.Wait.Waiting
+		ev.TooNew = ev.TooNew || m.Wait.TooNew
 		if m.Held != "" {
 			held = append(held, m.Name+": "+m.Held)
 		}
@@ -80,7 +86,7 @@ func EvaluateGroup(members []MemberFacts) GroupEvaluation {
 			ev.Mode = mode
 		}
 	}
-	ev.AutoDeploy = ev.Held == "" && ev.Mode == ModeAutomatic && !ev.Snoozed
+	ev.AutoDeploy = ev.Held == "" && ev.Mode == ModeAutomatic && !ev.Snoozed && !ev.TooNew
 	return ev
 }
 

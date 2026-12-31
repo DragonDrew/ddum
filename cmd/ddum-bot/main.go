@@ -110,6 +110,7 @@ func run() int {
 	notifier := discord.NewNotifier(discord.Notifier{
 		Gateway: gateway, Store: db, ChannelID: cfg.NotificationChannelID,
 		Log: log.With("subsystem", "notify"), Now: time.Now, Limit: cfg.NotifyIndividualLimit,
+		GuildID: cfg.DiscordGuildID, Mention: cfg.MentionDiscordIDs,
 	}, 256)
 	notifyCtx, stopNotify := context.WithCancel(context.Background())
 	notifyDone := make(chan struct{})
@@ -180,6 +181,8 @@ func run() int {
 	// Failed deployments of the last hour again, at start-up and every
 	// minute: a restart between the result and its rollback loses nothing.
 	go autoRollback.RunSweeps(ctx)
+	go (&orchestrator.Watcher{Store: db, Notify: notifier, Log: log.With("subsystem", "watch"), Now: time.Now,
+		Every: 30 * time.Second}).Run(ctx)
 	handler := api.Handler()
 	if addTestAPI != nil {
 		handler = addTestAPI(router, handler)

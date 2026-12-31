@@ -21,6 +21,10 @@ func (n *Notifier) HostOffline(ctx context.Context, h store.Host) {
 			fmt.Sprintf("No contact since %s. Its updates are held until it is back; its inventory is shown with its age.", relTime(h.LastSeenAt)),
 			colorProblem)
 		m.Embeds[0].Timestamp = stamp(n.Now())
+		// Hosts go down on purpose during maintenance.
+		if on, err := n.Store.Maintenance(ctx); err != nil || !on {
+			m = n.problem(m)
+		}
 		n.post(ctx, "host offline", m)
 	})
 }
@@ -138,6 +142,7 @@ func (n *Notifier) OperationsExpired(ctx context.Context, ops []store.Operation)
 				"The agent never picked it up (is it offline?). Its updates are pending again.", colorMuted)
 			m.Embeds[0].Author = author(op.HostName, "")
 			n.post(ctx, "operation expired", m)
+			n.refreshBatch(ctx, op.ID)
 			n.refreshStack(ctx, op.ScopeID)
 		}
 	})

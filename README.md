@@ -12,6 +12,7 @@ Review, approve, deploy and roll back Docker image updates across your hosts, fr
 - Posts each update to a private Discord channel, with Approve, Schedule and Snooze buttons.
 - Deploys only what you approve, using the exact image you approved, and checks the new containers are running before it reports success.
 - Rolls back in one click, using the image it kept from before the update.
+- Mentions you when an update fails, with the container's last log lines.
 - Works with Docker Compose stacks and with Portainer.
 
 Nothing updates automatically unless you turn on an automatic policy for it.
@@ -34,7 +35,9 @@ Updates are manual by default. You can let a stack, a host or a single container
 - **`manual`** (the default) waits for you to approve.
 - **`ignore`** never checks or updates it. A container can also be left out with the label `ddum.ignore=true`.
 
-A policy can be set for everything, or for one host, stack, group or container. Each one inherits the setting above it unless it has its own, and `/policy show` says where each setting came from.
+To let others find the bad releases first, `/policy set scope:global wait_days:3` holds new versions back until they are three days old. After an update, ddum watches the container for a day and offers a rollback if it runs into trouble.
+
+A policy can be set for everything, or for one host, stack, group or container. Each one inherits the setting above it unless it has its own, and `/policy show` says where each setting came from. `/policy list` shows everything you have set.
 
 If an automatic update fails and is rolled back, ddum doesn't retry that version. It waits for you, and a newer release deploys automatically again.
 
@@ -65,7 +68,7 @@ The files are the full reference. A minimal version looks like this:
 # compose.yaml (excerpt)
 services:
   ddum-bot:
-    image: ghcr.io/dragondrew/ddum-bot:0.11.0
+    image: ghcr.io/dragondrew/ddum-bot:0.15.0
     environment:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID}
@@ -77,7 +80,7 @@ services:
       - ddum-bot-data:/data
 
   ddum-agent:
-    image: ghcr.io/dragondrew/ddum-agent:0.11.0
+    image: ghcr.io/dragondrew/ddum-agent:0.15.0
     environment:
       BOT_URL: http://ddum-bot:8080
       AGENT_SHARED_KEY: ${AGENT_SHARED_KEY}

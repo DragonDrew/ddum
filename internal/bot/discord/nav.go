@@ -9,6 +9,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"github.com/DragonDrew/ddum/internal/bot/domain"
 	"github.com/DragonDrew/ddum/internal/bot/store"
 	"github.com/DragonDrew/ddum/internal/ids"
 )
@@ -17,8 +18,8 @@ import (
 // all on the same card. A summary lists each host's waiting stacks and
 // groups; its menu opens a host (or, with one host, a stack or group).
 
-// pendingViews loads every scope with unsnoozed pending updates, optionally
-// on one host.
+// pendingViews loads every scope with updates that are pending, not snoozed
+// or waiting out their wait_days, optionally on one host.
 func pendingViews(ctx context.Context, db *store.Store, hostID string, now time.Time) ([]scopeView, error) {
 	lines, err := loadLines(ctx, db, store.UpdateFilter{HostID: hostID}, now)
 	if err != nil {
@@ -27,7 +28,7 @@ func pendingViews(ctx context.Context, db *store.Store, hostID string, now time.
 	seen := map[string]bool{}
 	var views []scopeView
 	for _, l := range lines {
-		if l.U.Snoozed() || seen[scopeOf(l)] {
+		if l.U.Snoozed() || l.State == domain.StateWaiting || seen[scopeOf(l)] {
 			continue
 		}
 		seen[scopeOf(l)] = true
@@ -128,7 +129,11 @@ func (r *Router) hostView(ctx context.Context, hostID string) Response {
 		Footer:      footer("Pick one below to see it here"),
 	}
 	comps := scopeMenu(views)
-	comps = append(comps, discordgo.ActionsRow{Components: []discordgo.MessageComponent{back}})
+	if row := approveAllRow(views, hostID); len(row) > 0 {
+		comps = append(comps, discordgo.ActionsRow{Components: append(row[0].(discordgo.ActionsRow).Components, back)})
+	} else {
+		comps = append(comps, buttonRow(back)...)
+	}
 	return updateTo(Message{Embeds: []*discordgo.MessageEmbed{e}, Components: comps})
 }
 

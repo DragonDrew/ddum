@@ -53,6 +53,9 @@ type Message struct {
 	Content    string
 	Embeds     []*discordgo.MessageEmbed
 	Components []discordgo.MessageComponent
+	// Ping are the users a new message notifies. Everyone else named in it is
+	// only shown, and an edit never notifies anyone.
+	Ping []string
 }
 
 // Choice is one autocomplete choice: a readable name and a UUID value.

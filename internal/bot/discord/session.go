@@ -61,12 +61,12 @@ func (d *Session) Close() error {
 	return d.s.Close()
 }
 
-// Send implements Gateway. Mentions are never pinged.
+// Send implements Gateway. Only m.Ping is notified.
 func (d *Session) Send(ctx context.Context, channelID string, m Message) (string, error) {
 	m = fitLimits(m)
 	msg, err := d.s.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
 		Content: m.Content, Embeds: m.Embeds, Components: m.Components,
-		AllowedMentions: &discordgo.MessageAllowedMentions{},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: m.Ping},
 	}, discordgo.WithContext(ctx))
 	if err != nil {
 		return "", err

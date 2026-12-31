@@ -40,6 +40,21 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestWhoIsMentioned(t *testing.T) {
+	for in, want := range map[string]string{"": "123456789012345678,223456789012345678", "none": "", "None": "",
+		"323456789012345678 ,": "323456789012345678"} {
+		m := validEnv()
+		m["MENTION_DISCORD_IDS"] = in
+		c, err := FromMap(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(c.MentionDiscordIDs, ","); got != want {
+			t.Errorf("%q: mentions %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestMissingRequired(t *testing.T) {
 	for _, name := range []string{"DISCORD_TOKEN", "DISCORD_APPLICATION_ID", "DISCORD_GUILD_ID",
 		"NOTIFICATION_CHANNEL_ID", "AUTHORIZED_DISCORD_IDS", "AGENT_SHARED_KEY"} {
@@ -60,6 +75,7 @@ func TestInvalidValues(t *testing.T) {
 		"bad guild":        {"DISCORD_GUILD_ID", "my-server", "DISCORD_GUILD_ID must be a Discord ID"},
 		"bad user id":      {"AUTHORIZED_DISCORD_IDS", "123456789012345678,drew", `"drew" is not a Discord user ID`},
 		"only commas":      {"AUTHORIZED_DISCORD_IDS", " , ", "at least one Discord user ID"},
+		"bad mention":      {"MENTION_DISCORD_IDS", "@drew", "MENTION_DISCORD_IDS"},
 		"bad level":        {"LOG_LEVEL", "loud", "LOG_LEVEL"},
 		"bad port":         {"LISTEN_PORT", "70000", "LISTEN_PORT must be 1-65535"},
 		"bad address":      {"LISTEN_ADDRESS", "localhost", "LISTEN_ADDRESS must be an IP"},

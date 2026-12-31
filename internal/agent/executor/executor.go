@@ -126,6 +126,10 @@ type Executor struct {
 	PullTimeout    time.Duration
 	ComposeTimeout time.Duration
 
+	// ShareLogs lets the agent send the last log lines of a container that
+	// failed (SHARE_LOGS).
+	ShareLogs bool
+
 	// Helper is set in the agent-update helper: it carries out one
 	// agent update and never writes the journal.
 	Helper bool

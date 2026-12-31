@@ -6,6 +6,9 @@ import (
 	"sync"
 
 	"github.com/bwmarrin/discordgo"
+
+	"github.com/DragonDrew/ddum/internal/bot/domain"
+	"github.com/DragonDrew/ddum/internal/bot/store"
 )
 
 // Cards: every reply is a self-contained card. A command run in the
@@ -94,6 +97,17 @@ func (r *Router) claim(ctx context.Context, it Interaction, entity, id string) {
 	}
 	if err := r.Store.BindDiscordMessage(ctx, entity, id, it.ChannelID, it.MessageID, r.Now()); err != nil {
 		r.Log.Warn("bind card", "entity", entity, "id", id, "err", err)
+	}
+}
+
+// release ends what claim began: the card now shows a list, and no stack's
+// news may overwrite it.
+func (r *Router) release(ctx context.Context, it Interaction) {
+	if it.Ephemeral || it.MessageID == "" {
+		return
+	}
+	if err := r.Store.BindBatch(ctx, "", nil, it.ChannelID, it.MessageID, r.Now()); err != nil {
+		r.Log.Warn("release card", "err", err)
 	}
 }
 
@@ -209,6 +223,19 @@ func (r *Router) checkResultMessage(ctx context.Context, card *checkCard) (Messa
 		pending += len(v.Lines)
 	}
 	stats := fmt.Sprintf("Checked **%d** images · **%d** pending · **%d** new", sum.Checked, pending, sum.NewUpdates)
+	held, err := loadLines(ctx, r.Store, store.UpdateFilter{HostID: card.hostID, StackID: card.stackID}, r.Now())
+	if err != nil {
+		return Message{}, err
+	}
+	waiting := 0
+	for _, l := range held {
+		if l.State == domain.StateWaiting {
+			waiting++
+		}
+	}
+	if waiting > 0 {
+		stats += fmt.Sprintf("\n%s %s until old enough (wait_days; see /update list)", iconWaiting, plural(waiting, "update")+" held")
+	}
 	if sum.Errors > 0 {
 		stats += fmt.Sprintf("\n%s %d could not be checked (see /container show)", iconWarning, sum.Errors)
 	}

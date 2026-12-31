@@ -474,6 +474,79 @@ func main() {
 		if strings.Contains(r.Text, "queued") {
 			die("a stale card deployed something")
 		}
+	case "check":
+		fmt.Println(checkDone().Text)
+	case "pick":
+		// pick <command> <sub> <option> [k=v...]: the ID autocomplete offers
+		// first for an option, given what is typed in it.
+		opts := map[string]string{}
+		for _, kv := range os.Args[5:] {
+			k, v, _ := strings.Cut(kv, "=")
+			opts[k] = v
+		}
+		r := interact(discord.Interaction{Kind: discord.KindAutocomplete, Command: os.Args[2], Subcommand: os.Args[3],
+			Focused: os.Args[4], Options: opts})
+		if len(r.Values) == 0 {
+			die("no choice for %s", os.Args[4])
+		}
+		fmt.Println(r.Values[0])
+	case "approve-one":
+		// approve-one <stack> <update>: /update approve on one update.
+		stack := os.Args[2]
+		r := interact(discord.Interaction{Kind: discord.KindCommand, Command: "update", Subcommand: "approve",
+			Options: map[string]string{"update": os.Args[3]}})
+		fmt.Println("confirmation:\n" + r.Text)
+		seen := seenNow()
+		r = click(r.MessageID, button(discord.TestMessage{MessageID: r.MessageID, CustomIDs: r.CustomIDs}, "v1:approve:"))
+		if !strings.Contains(r.Text, "queued") {
+			die("approve: %s", r.Text)
+		}
+		if res := resultFor(stack, seen, 5*time.Minute); !strings.Contains(res.Text, "Deployed · "+stack) {
+			die("deployment did not succeed: %s", res.Text)
+		}
+	case "trouble":
+		// trouble <stack>: wait for the report about its last update, then roll
+		// back from it.
+		stack := os.Args[2]
+		// The agent sends its inventory at least every five minutes.
+		m := waitFor("a report about "+stack, 7*time.Minute, func(m discord.TestMessage) bool {
+			return strings.Contains(m.Text, "Trouble after an update · "+stack)
+		})
+		fmt.Println("report:\n" + m.Text)
+		if len(os.Args) > 3 {
+			// The agent sends the log on a later poll; it joins the same message.
+			id := m.MessageID
+			m = waitFor("its log", time.Minute, func(m discord.TestMessage) bool {
+				return m.MessageID == id && strings.Contains(m.Text, os.Args[3])
+			})
+			fmt.Println("with its log:\n" + m.Text)
+		}
+		seen := seenNow()
+		ask := click(m.MessageID, button(m, "v1:rollback:"))
+		click(m.MessageID, button(discord.TestMessage{MessageID: m.MessageID, CustomIDs: ask.CustomIDs}, "v1:rollback_ok:"))
+		res := resultFor(stack, seen, 5*time.Minute)
+		if res.MessageID != m.MessageID || !strings.Contains(res.Text, "Rolled back · "+stack) {
+			die("the rollback's result should replace the report: %s", res.Text)
+		}
+	case "approve-all":
+		// approve-all <stack>...: Approve all from /update list, and wait until
+		// its card shows each of these stacks deployed.
+		checkDone()
+		r := interact(discord.Interaction{Kind: discord.KindCommand, Command: "update", Subcommand: "list"})
+		card := r.MessageID
+		r = click(card, button(discord.TestMessage{CustomIDs: r.CustomIDs}, "v1:all:"))
+		fmt.Println("confirmation:\n" + r.Text)
+		r = click(card, button(discord.TestMessage{CustomIDs: r.CustomIDs}, "v1:all_ok:"))
+		fmt.Println("approved:\n" + r.Text)
+		m := waitFor("Approve all to finish", 5*time.Minute, func(m discord.TestMessage) bool {
+			for _, stack := range os.Args[2:] {
+				if !strings.Contains(m.Text, stack+" · 1 update · deployed") {
+					return false
+				}
+			}
+			return m.MessageID == card && !strings.Contains(m.Text, "finished")
+		})
+		fmt.Println("finished:\n" + m.Text)
 	case "messages":
 		for _, m := range messages() {
 			fmt.Println("---", m.MessageID, m.CustomIDs, "\n"+m.Text)

@@ -341,6 +341,51 @@ func (s *Store) BindDiscordMessage(ctx context.Context, entityType, entityID, ch
 	})
 }
 
+// ForgetDiscordMessage drops one record: its message is no longer edited.
+func (s *Store) ForgetDiscordMessage(ctx context.Context, id string) error {
+	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM discord_messages WHERE id = ?`, id)
+		return err
+	})
+}
+
+// EntitiesAt returns the IDs of every entity of a type that a message
+// represents, in the order they were recorded.
+func (s *Store) EntitiesAt(ctx context.Context, entityType, channelID, messageID string) ([]string, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT entity_id FROM discord_messages
+		WHERE entity_type = ? AND channel_id = ? AND message_id = ? ORDER BY created_at, id`, entityType, channelID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// BindBatch makes a message represent every operation in opIDs, and nothing
+// else, so it is edited as each of them ends.
+func (s *Store) BindBatch(ctx context.Context, entityType string, opIDs []string, channelID, messageID string, at time.Time) error {
+	return s.WriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM discord_messages WHERE channel_id = ? AND message_id = ?`, channelID, messageID); err != nil {
+			return err
+		}
+		for _, id := range opIDs {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO discord_messages (id, entity_type, entity_id, channel_id, message_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?)`, s.ids.New(), entityType, id, channelID, messageID, FormatTime(at)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // DiscordMessageAt returns what a message represents, or ErrNotFound.
 func (s *Store) DiscordMessageAt(ctx context.Context, channelID, messageID string) (DiscordMessage, error) {
 	var m DiscordMessage

@@ -45,8 +45,9 @@ type Update struct {
 	OperationID   string
 	// ScheduledFor is when its approved, scheduled operation starts.
 	ScheduledFor time.Time
-	// AutoFailed reports that an automatic deployment of this update failed,
-	// so the policy engine leaves it to a user.
+	// AutoFailed reports that an automatic deployment of this update failed
+	// or that it was rolled back, so the policy engine leaves it
+	// to a user.
 	AutoFailed bool
 	// UnverifiedOrigin reports that the running image is not in the repository
 	// it names, so it may be a local build this update would replace.
@@ -58,6 +59,21 @@ type Update struct {
 
 	SnoozeID    string    // active snooze, if any
 	SnoozeUntil time.Time // zero with SnoozeID set means indefinite
+
+	// WaitSince is when the container's current run of unannounced versions
+	// began.
+	WaitSince time.Time
+	asOf      time.Time // the time this record was read for
+}
+
+// WaitOf is where an update stands against its container's wait_days. ddum's
+// own updates never wait: they are never automatic, and the bot and its
+// agents should run the same version.
+func WaitOf(u Update, c Container, eff domain.EffectivePolicy) domain.Wait {
+	if c.Self != "" {
+		return domain.Wait{}
+	}
+	return domain.UpdateWait(eff.WaitDays, u.DetectedAt, u.WaitSince, u.asOf)
 }
 
 // Snoozed reports whether the update has an active snooze.
@@ -90,7 +106,7 @@ const updateColumns = `u.id, u.container_id, u.stack_id, u.host_id, u.kind, u.cu
 	c.display_name, s.display_name, h.display_name,
 	COALESCE(sn.id,''), COALESCE(sn.until,''), COALESCE(u.operation_id,''),
 	COALESCE((SELECT not_before FROM operations WHERE id = u.operation_id AND state = 'queued'),''),
-	u.auto_failed_at IS NOT NULL, u.unverified_origin_at IS NOT NULL`
+	u.auto_failed_at IS NOT NULL, u.unverified_origin_at IS NOT NULL, COALESCE(u.wait_since,'')`
 
 // updateFrom joins the active snooze; the query's first argument is now.
 const updateFrom = ` FROM updates u
@@ -101,14 +117,14 @@ const updateFrom = ` FROM updates u
 		SELECT id FROM snoozes x WHERE x.update_id = u.id AND x.removed_at IS NULL AND (x.until IS NULL OR x.until > ?)
 		ORDER BY x.created_at DESC LIMIT 1)`
 
-func scanUpdate(r scanner) (Update, error) {
-	var u Update
-	var detected, updated, notified, until, scheduled string
+func scanUpdate(r scanner, now time.Time) (Update, error) {
+	u := Update{asOf: now}
+	var detected, updated, notified, until, scheduled, waitSince string
 	err := r.Scan(&u.ID, &u.ContainerID, &u.StackID, &u.HostID, &u.Kind, &u.CurrentRef, &u.CurrentDigest,
 		&u.TargetRef, &u.TargetDigest, &u.TargetVersion, &u.ReleaseURL, &u.Status,
-		&detected, &updated, &notified, &u.ContainerName, &u.StackName, &u.HostName, &u.SnoozeID, &until, &u.OperationID, &scheduled, &u.AutoFailed, &u.UnverifiedOrigin)
+		&detected, &updated, &notified, &u.ContainerName, &u.StackName, &u.HostName, &u.SnoozeID, &until, &u.OperationID, &scheduled, &u.AutoFailed, &u.UnverifiedOrigin, &waitSince)
 	u.DetectedAt, u.UpdatedAt, u.NotifiedAt, u.SnoozeUntil = parseOpt(detected), parseOpt(updated), parseOpt(notified), parseOpt(until)
-	u.ScheduledFor = parseOpt(scheduled)
+	u.ScheduledFor, u.WaitSince = parseOpt(scheduled), parseOpt(waitSince)
 	return u, err
 }
 
@@ -169,7 +185,7 @@ func queryUpdates(ctx context.Context, q querier, f UpdateFilter, now time.Time)
 	defer rows.Close()
 	var out []Update
 	for rows.Next() {
-		u, err := scanUpdate(rows)
+		u, err := scanUpdate(rows, now)
 		if err != nil {
 			return nil, err
 		}
@@ -184,7 +200,7 @@ func (s *Store) GetUpdate(ctx context.Context, id string, now time.Time) (Update
 }
 
 func getUpdate(ctx context.Context, q querier, id string, now time.Time) (Update, error) {
-	u, err := scanUpdate(q.QueryRowContext(ctx, `SELECT `+updateColumns+updateFrom+` WHERE u.id = ?`, FormatTime(now), id))
+	u, err := scanUpdate(q.QueryRowContext(ctx, `SELECT `+updateColumns+updateFrom+` WHERE u.id = ?`, FormatTime(now), id), now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -238,6 +254,15 @@ func (s *Store) RecordDetection(ctx context.Context, d Detection, at time.Time) 
 		default:
 			if _, err := tx.ExecContext(ctx, `UPDATE updates SET current_image_ref = ?, current_digest = ? WHERE id = ?`,
 				d.CurrentRef, nullString(d.CurrentDigest), id); err != nil {
+				return err
+			}
+		}
+		// A newer version restarts the wait, but remembers when the run of
+		// versions nobody was told about began.
+		if res.New {
+			if _, err := tx.ExecContext(ctx, `UPDATE updates SET wait_since = COALESCE((SELECT MIN(COALESCE(o.wait_since, o.detected_at))
+				FROM updates o WHERE o.container_id = ?1 AND o.status = 'detected' AND o.notified_at IS NULL AND o.id <> ?2), ?3)
+				WHERE id = ?2`, d.ContainerID, id, now); err != nil {
 				return err
 			}
 		}

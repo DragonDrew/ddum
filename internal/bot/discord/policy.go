@@ -81,6 +81,8 @@ func (r *Router) effectivePolicyMessage(ctx context.Context, t policyTarget, not
 			row(domain.FieldAutoRollback, ar),
 			row(domain.FieldVerifyTimeout, strconv.Itoa(e.VerifyTimeout)+" s"),
 			row(domain.FieldVerifyStable, strconv.Itoa(e.VerifyStable)+" s"),
+			row(domain.FieldWaitDays, orOff(e.WaitDays, "day")),
+			row(domain.FieldWatchHours, orOff(e.WatchHours, "hour")),
 		},
 		Footer: &discordgo.MessageEmbedFooter{Text: "Each field is inherited from the most specific level that sets it: global → host → stack → group → container."},
 	}
@@ -88,6 +90,14 @@ func (r *Router) effectivePolicyMessage(ctx context.Context, t policyTarget, not
 		emb.Fields = append(emb.Fields, field(domain.FieldTagPattern, code(e.TagPattern)+"\nset at: "+e.Source[domain.FieldTagPattern], false))
 	}
 	return reply(Message{Embeds: []*discordgo.MessageEmbed{emb}})
+}
+
+// orOff is a policy number with its unit, or "off" for 0.
+func orOff(n int, unit string) string {
+	if n == 0 {
+		return "off"
+	}
+	return plural(n, unit)
 }
 
 func (r *Router) policyShow(ctx context.Context, it Interaction) Response {
@@ -118,7 +128,8 @@ func (r *Router) policySet(ctx context.Context, it Interaction) Response {
 		name     string
 		dst      **int
 		min, max int
-	}{{optVerifyTimeout, &f.VerifyTimeout, 10, 1800}, {optVerifyStable, &f.VerifyStable, 0, 600}} {
+	}{{optVerifyTimeout, &f.VerifyTimeout, 10, 1800}, {optVerifyStable, &f.VerifyStable, 0, 600},
+		{optWaitDays, &f.WaitDays, 0, 30}, {optWatchHours, &f.WatchHours, 0, 168}} {
 		v := it.Options[o.name]
 		if v == "" {
 			continue
@@ -139,7 +150,7 @@ func (r *Router) policySet(ctx context.Context, it Interaction) Response {
 		f.TagPattern = &v
 	}
 	if f == (domain.PolicyFields{}) {
-		return ephemeral("Give at least one field to set: mode, tag_track, auto_rollback, verify_timeout_seconds, verify_stable_seconds, or tag_pattern.")
+		return ephemeral("Give at least one field to set: mode, tag_track, auto_rollback, verify_timeout_seconds, verify_stable_seconds, tag_pattern, wait_days, or watch_hours.")
 	}
 	if err := r.Store.SetPolicy(ctx, t.key, f, r.actor(it), r.Now()); err != nil {
 		return r.internalError("set policy", err)

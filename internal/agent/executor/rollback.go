@@ -268,6 +268,7 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 		}
 		se := fail(protocol.FailDeploy, "docker compose up: %v", err)
 		se.output = string(out)
+		x.attachLogs(ctx, rp.stack.Compose.Project, before, "", outcomes)
 		// As a deploy does: no container changed, so the files go back too.
 		if x.restoreEdits(ctx, rp.stack.Compose.Project, names, before, edited) {
 			se.msg += "; no container changed, so the Compose files were put back"
@@ -276,6 +277,9 @@ func (x *Executor) restore(ctx context.Context, rp rollbackPlan, v protocol.Veri
 	}
 	progress(protocol.StepVerifying, "waiting for the restored containers")
 	after, err := x.verify(ctx, sp, before, v, set)
+	if err != nil {
+		x.attachLogs(ctx, rp.stack.Compose.Project, before, "", outcomes)
+	}
 	for i := range outcomes {
 		if outcomes[i].Outcome == protocol.OutcomeUpdated {
 			outcomes[i].NewDigest = m.Services[i].Digest

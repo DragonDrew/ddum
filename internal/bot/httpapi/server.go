@@ -33,6 +33,9 @@ type Store interface {
 	InterruptLostOperation(ctx context.Context, id string, at time.Time) (store.Operation, bool, error)
 	AgentKey(ctx context.Context, agentID string) (store.AgentKeyState, error)
 	SetPendingAgentKey(ctx context.Context, agentID, key string, at time.Time) (store.Host, bool, error)
+	LogsWanted(ctx context.Context, hostID string, at time.Time) ([]string, error)
+	RecordLogs(ctx context.Context, agentID string, logs []protocol.ContainerLog) ([]string, error)
+	GetOperation(ctx context.Context, id string) (store.Operation, error)
 	BotSigningKey(ctx context.Context) (ed25519.PrivateKey, error)
 }
 
@@ -47,6 +50,7 @@ type Notifier interface {
 	MergeSuggested(ctx context.Context, suggestions []store.MergeSuggestion)
 	RefreshStacks(ctx context.Context, stackIDs []string)
 	AgentKeyChanged(ctx context.Context, h store.Host, fingerprint string)
+	LogsArrived(ctx context.Context, op store.Operation)
 }
 
 // ClockSkewNoticeInterval limits clock-skew notices to one per agent per
@@ -100,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("POST "+protocol.PathPoll, s.signed(protocol.MaxBodyBytes, s.poll))
 	mux.Handle("PUT "+protocol.PathInventory, s.signed(protocol.MaxInventoryBodyBytes, s.inventory))
+	mux.Handle("POST "+protocol.PathLogs, s.signed(protocol.MaxBodyBytes, s.logs))
 	mux.Handle("POST "+protocol.BasePath+"/agent/operations/{id}/events", s.signed(protocol.MaxBodyBytes, s.events))
 	return mux
 }
@@ -430,7 +435,44 @@ func (s *Server) poll(ctx context.Context, r request) reply {
 		ServerTime:         r.at.UTC().Format(time.RFC3339),
 		InventoryRequested: res.Host.InventoryHash == "" || res.Host.InventoryHash != req.InventoryHash,
 		Commands:           s.commands(ctx, res.Host, r.at),
+		LogsWanted:         s.logsWanted(ctx, res.Host, req.Capabilities, r.at),
 	}}
+}
+
+// logsWanted is what to ask the polling agent for.
+func (s *Server) logsWanted(ctx context.Context, h store.Host, capabilities []string, at time.Time) []string {
+	if h.Approval != domain.ApprovalApproved || !slices.Contains(capabilities, protocol.CapContainerLogs) {
+		return nil
+	}
+	ids, err := s.db.LogsWanted(ctx, h.ID, at)
+	if err != nil {
+		s.log.Error("list wanted logs", "host_id", h.ID, "err", err)
+	}
+	return ids
+}
+
+// logs takes the log lines an agent was asked for.
+func (s *Server) logs(ctx context.Context, r request) reply {
+	var req protocol.LogsRequest
+	if err := json.Unmarshal(r.body, &req); err != nil {
+		return errReply(http.StatusBadRequest, protocol.CodeInvalidRequest, "invalid JSON: "+err.Error())
+	}
+	ops, err := s.db.RecordLogs(ctx, r.agentID, req.Logs)
+	if err != nil {
+		s.log.Error("record logs", "agent_id", r.agentID, "err", err)
+		return errReply(http.StatusInternalServerError, protocol.CodeInternal, "")
+	}
+	for _, id := range ops {
+		op, err := s.db.GetOperation(ctx, id)
+		if err != nil {
+			s.log.Error("load the watched operation", "operation_id", id, "err", err)
+			continue
+		}
+		if s.notify != nil {
+			s.notify.LogsArrived(ctx, op)
+		}
+	}
+	return reply{http.StatusOK, struct{}{}}
 }
 
 // findLostOperations ends operations the polling agent has stopped reporting

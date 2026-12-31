@@ -2,7 +2,10 @@ package discord
 
 import (
 	"context"
+	"slices"
 	"sort"
+
+	"github.com/bwmarrin/discordgo"
 
 	"github.com/DragonDrew/ddum/internal/bot/domain"
 	"github.com/DragonDrew/ddum/internal/bot/store"
@@ -21,6 +24,13 @@ func (n *Notifier) notifyNewUpdates(ctx context.Context) {
 	fresh, err := n.Store.Updates(ctx, store.UpdateFilter{Statuses: []string{store.StatusDetected}, Visible: true, Unnotified: true}, now)
 	if err != nil {
 		n.Log.Error("load new updates", "err", err)
+		return
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	if fresh, err = n.dropWaiting(ctx, fresh); err != nil {
+		n.Log.Error("apply wait_days", "err", err)
 		return
 	}
 	if len(fresh) == 0 {
@@ -73,8 +83,12 @@ func (n *Notifier) notifyNewUpdates(ctx context.Context) {
 		limit = 5
 	}
 	if len(views) > limit {
-		if _, ok := n.post(ctx, "update summary", summaryMessage("Updates available", views)); !ok {
+		id, ok := n.post(ctx, "update summary", summaryMessage("Updates available", views))
+		if !ok {
 			return // retried after the next check
+		}
+		for _, v := range views {
+			n.retire(ctx, scopeEntity(v.Kind), v.ScopeID(), v.Name(), id)
 		}
 	} else {
 		for _, v := range views {
@@ -84,6 +98,39 @@ func (n *Notifier) notifyNewUpdates(ctx context.Context) {
 		}
 	}
 	n.markNotified(ctx, ids)
+}
+
+// dropWaiting leaves out updates still waiting out their wait_days, and every
+// member of a group with one, since a group is announced and deployed as one.
+// They stay unnotified, and the checker asks again when a wait ends.
+func (n *Notifier) dropWaiting(ctx context.Context, fresh []store.Update) ([]store.Update, error) {
+	policies, err := n.Store.Policies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groupOf := map[string]string{} // update ID → group ID
+	waiting := map[string]bool{}   // update and group IDs
+	for _, u := range fresh {
+		c, err := n.Store.Container(ctx, u.ContainerID)
+		if err != nil {
+			return nil, err
+		}
+		groupOf[u.ID] = c.GroupID
+		eff := domain.ResolvePolicy(store.Chain(policies, c.HostID, c.StackID, c.GroupID, c.ID), domain.LabelIgnore(c.DdumLabels))
+		if eff.Mode != domain.ModeIgnore && store.WaitOf(u, c, eff).Waiting {
+			waiting[u.ID] = true
+			if c.GroupID != "" {
+				waiting[c.GroupID] = true
+			}
+		}
+	}
+	var out []store.Update
+	for _, u := range fresh {
+		if g := groupOf[u.ID]; !waiting[u.ID] && (g == "" || !waiting[g]) {
+			out = append(out, u)
+		}
+	}
+	return out, nil
 }
 
 // postScope posts one scope's update message and records it for editing.
@@ -97,10 +144,45 @@ func (n *Notifier) postScope(ctx context.Context, v scopeView) bool {
 	if !ok {
 		return false
 	}
+	n.retire(ctx, scopeEntity(v.Kind), v.ScopeID(), v.Name(), id)
 	if err := n.Store.AddDiscordMessage(ctx, scopeEntity(v.Kind), v.ScopeID(), n.ChannelID, id, n.Now()); err != nil {
 		n.Log.Error("record update message", "scope_id", v.ScopeID(), "err", err)
 	}
 	return true
+}
+
+// retire marks the earlier update messages of a scope as replaced by a newer
+// one, and takes their buttons away. It is a job of its own: Discord
+// limits how fast messages are edited, and that must not hold up the caller.
+func (n *Notifier) retire(ctx context.Context, entity, id, name, newMessageID string) {
+	n.enqueue(ctx, func(ctx context.Context) { n.retireNow(ctx, entity, id, name, newMessageID) })
+}
+
+// maxRetired is how many earlier messages are edited. Before 0.15 none were
+// ever forgotten, so a stack can have dozens; only the newest are worth it.
+const maxRetired = 5
+
+func (n *Notifier) retireNow(ctx context.Context, entity, id, name, newMessageID string) {
+	msgs, err := n.Store.DiscordMessages(ctx, entity, id)
+	if err != nil {
+		n.Log.Error("load earlier update messages", "id", id, "err", err)
+		return
+	}
+	msgs = slices.DeleteFunc(msgs, func(m store.DiscordMessage) bool { return m.MessageID == newMessageID })
+	for i, old := range msgs {
+		if err := n.Store.ForgetDiscordMessage(ctx, old.ID); err != nil {
+			n.Log.Error("forget an update message", "message_id", old.MessageID, "err", err)
+			return
+		}
+		if i < len(msgs)-maxRetired {
+			continue
+		}
+		m := notice(iconReplaced, "Updates for "+escape(name), "Replaced by [a newer message]("+n.link(n.ChannelID, newMessageID)+").", colorMuted)
+		m.Components = []discordgo.MessageComponent{}
+		if err := n.Gateway.Edit(ctx, old.ChannelID, old.MessageID, m); err != nil {
+			n.Log.Warn("mark an update message as replaced", "message_id", old.MessageID, "err", err) // deleted, say
+		}
+	}
 }
 
 func (n *Notifier) markNotified(ctx context.Context, ids []string) {
@@ -170,7 +252,7 @@ func (n *Notifier) MaintenanceSummary(ctx context.Context) {
 		}
 		scopes := map[string]bool{}
 		for _, l := range lines {
-			if !l.U.Snoozed() {
+			if !l.U.Snoozed() && l.State != domain.StateWaiting {
 				scopes[scopeOf(l)] = true
 			}
 		}
@@ -214,7 +296,14 @@ func (n *Notifier) notifyBotUpdates(ctx context.Context, fresh []store.Update) e
 		if err != nil {
 			return err
 		}
-		n.post(ctx, "self update", selfUpdateMessage(l, h, offer))
+		id, ok := n.post(ctx, "self update", selfUpdateMessage(l, h, offer))
+		if !ok {
+			continue
+		}
+		n.retire(ctx, entitySelfUpdate, c.ID, c.DisplayName, id)
+		if err := n.Store.AddDiscordMessage(ctx, entitySelfUpdate, c.ID, n.ChannelID, id, n.Now()); err != nil {
+			n.Log.Error("record self update message", "container_id", c.ID, "err", err)
+		}
 	}
 	return nil
 }
@@ -222,6 +311,10 @@ func (n *Notifier) notifyBotUpdates(ctx context.Context, fresh []store.Update) e
 // entityGroupUpdates is the discord_messages entity type of a group's
 // update message.
 const entityGroupUpdates = "group_updates"
+
+// entitySelfUpdate is the entity type of a message offering an update of the
+// bot or an agent; its ID is the container's.
+const entitySelfUpdate = "self_update"
 
 func scopeEntity(kind string) string {
 	if kind == "group" {

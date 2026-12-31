@@ -300,6 +300,8 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 					groupHeld += " (" + ev.Held + ")"
 				} else if ev.Snoozed {
 					groupHeld += " (a member update is snoozed)"
+				} else if ev.TooNew {
+					groupHeld += " (a member update is newer than wait_days allows)"
 				}
 			case req.By.Kind != "policy" && !ev.ManualApprovalAllowed():
 				groupHeld = ev.Held
@@ -339,7 +341,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			f := domain.UpdateFacts{Kind: u.Kind, Mode: eff.Mode, Snoozed: u.Snoozed(), Protected: protected,
 				DeploySupported: c.StackDeploySupported, DeployReason: c.StackDeployReason,
 				HostApproved: c.HostApproval == domain.ApprovalApproved, HostOnline: c.HostConnectivity == domain.Online,
-				AutoFailed: u.AutoFailed}
+				AutoFailed: u.AutoFailed, Wait: WaitOf(u, c, eff)}
 			if c.TagChange != nil {
 				f.TagChangeSupported, f.TagChangeReason = c.TagChange.Supported, c.TagChange.Reason
 			}
@@ -351,7 +353,9 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			case c.Presence != domain.Present || c.StackPresence != domain.Present:
 				skip = "the container no longer exists"
 			case req.By.Kind == "policy" && u.AutoFailed:
-				skip = "its automatic deployment failed, so it waits for a user"
+				skip = "its automatic deployment failed or was rolled back, so it waits for a user"
+			case req.By.Kind == "policy" && f.Wait.TooNew:
+				skip = "it is newer than wait_days allows"
 			case state == domain.StateIgnored:
 				skip = "ignored by policy"
 			case isGroup && c.GroupID != offer.ScopeID:
@@ -369,7 +373,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 				// that one update approves it and removes the snooze. A
 				// group approval includes them and removes the snooze.
 				skip = "snoozed"
-			case !isGroup && eff.Mode != wantMode && !(req.By.Kind == "user" && u.AutoFailed):
+			case !isGroup && eff.Mode != wantMode && !(req.By.Kind == "user" && (u.AutoFailed || f.Wait.TooNew)):
 				skip = "policy is " + eff.Mode
 			case (c.Self == protocol.SelfBot || c.Self == protocol.SelfAgent) != offer.selfUpdate:
 				// The bot and the agents are updated alone, from their own
@@ -625,8 +629,7 @@ func getOfferTx(ctx context.Context, tx *sql.Tx, id string) (offerRow, error) {
 }
 
 func policiesTx(ctx context.Context, tx *sql.Tx) (map[PolicyKey]domain.PolicyFields, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT scope_type, COALESCE(scope_id,''), mode, tag_track, auto_rollback,
-		verify_timeout_seconds, verify_stable_seconds, tag_pattern FROM policies`)
+	rows, err := tx.QueryContext(ctx, policySelect)
 	if err != nil {
 		return nil, err
 	}

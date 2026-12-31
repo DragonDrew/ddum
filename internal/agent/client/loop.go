@@ -59,6 +59,9 @@ type Loop struct {
 	Jitter            func(time.Duration) time.Duration // nil: ±10 %
 	// Ops executes operations; nil means none (commands are ignored).
 	Ops Operations
+	// Logs returns the last log lines of containers the bot asks about; nil
+	// (SHARE_LOGS=false) means none are ever sent.
+	Logs func(ctx context.Context, dockerIDs []string) []protocol.ContainerLog
 	// Wake makes Run start the next step early (new events to send).
 	Wake chan struct{}
 
@@ -152,6 +155,12 @@ func (l *Loop) Step(ctx context.Context) time.Duration {
 		}
 	} else if len(resp.Commands) > 0 {
 		l.Log.Warn("ignoring commands: no executor", "count", len(resp.Commands))
+	}
+	if len(resp.LogsWanted) > 0 && l.Logs != nil {
+		req := protocol.LogsRequest{ProtocolVersion: protocol.Version, AgentID: l.HTTP.AgentID, Logs: l.Logs(ctx, resp.LogsWanted)}
+		if err := l.HTTP.Do(ctx, http.MethodPost, protocol.PathLogs, req, nil); err != nil {
+			l.Log.Warn("send container logs; the bot asks again", "err", err) // not worth delaying the rest
+		}
 	}
 	if l.needInventory {
 		if err := l.sendInventory(ctx, snap); err != nil {

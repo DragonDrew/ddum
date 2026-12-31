@@ -170,6 +170,7 @@ func run() int {
 		Journal: journal, Engine: engine, Runner: executor.ExecRunner{Binary: "docker"}, Files: discovery.OSFiles{},
 		AllowedRoots: cfg.ComposeAllowedRoots, DataDir: cfg.DataDir, Inventory: loop.LatestStacks,
 		Log: log.With("subsystem", "executor"), Now: time.Now, NewID: ids.V7{}.New, RetentionCount: cfg.SnapshotRetentionCount,
+		ShareLogs: cfg.ShareLogs,
 		Wake: func() {
 			select {
 			case wake <- struct{}{}:
@@ -178,6 +179,9 @@ func run() int {
 		},
 	}
 	loop.Ops = x
+	if cfg.ShareLogs {
+		loop.Logs = x.Logs
+	}
 	collector := loop.Collector.(*discovery.Collector)
 	collector.Rollback = x.AvailableSnapshots
 	if cfg.HasProvider(config.ProviderPortainer) {
@@ -230,6 +234,9 @@ func capabilities(cfg *config.Config) []string {
 	if cfg.HasProvider(config.ProviderCompose) || cfg.HasProvider(config.ProviderPortainer) {
 		caps = append(caps, protocol.CapActionDeploy, protocol.CapActionRollback, protocol.CapActionPurge, protocol.CapActionAgentUpdate,
 			protocol.CapTagChangeEdit)
+	}
+	if cfg.ShareLogs {
+		caps = append(caps, protocol.CapContainerLogs)
 	}
 	if cfg.HasProvider(config.ProviderDocker) {
 		caps = append(caps, protocol.CapProviderDocker)
@@ -289,7 +296,7 @@ func agentUpdate(opID string) int {
 	x := &executor.Executor{
 		Journal: journal, Engine: engine, Runner: executor.ExecRunner{Binary: "docker"}, Files: discovery.OSFiles{},
 		AllowedRoots: cfg.ComposeAllowedRoots, DataDir: cfg.DataDir, Log: log, Now: time.Now, NewID: ids.V7{}.New,
-		RetentionCount: cfg.SnapshotRetentionCount, Helper: true,
+		RetentionCount: cfg.SnapshotRetentionCount, ShareLogs: cfg.ShareLogs, Helper: true,
 	}
 	if cfg.HasProvider(config.ProviderPortainer) {
 		pc, err := portainer.New(cfg.PortainerURL, cfg.PortainerToken, cfg.PortainerEndpointID, cfg.PortainerInsecureTLS, cfg.PortainerCAFile)

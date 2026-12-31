@@ -56,6 +56,8 @@ type Config struct {
 
 	GHCRToken string `env:"GHCR_TOKEN"` // GitHub token (read:packages) for pulls from ghcr.io and lscr.io
 
+	ShareLogs bool `env:"SHARE_LOGS" envDefault:"true"` // send a failed container's last log lines
+
 	SnapshotRetentionCount int    `env:"SNAPSHOT_RETENTION_COUNT" envDefault:"3"`
 	LogLevel               string `env:"LOG_LEVEL" envDefault:"info"`
 

@@ -4,13 +4,17 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strconv"
 	"strings"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
@@ -77,6 +81,9 @@ type Engine interface {
 	StartHelper(ctx context.Context, from string, cmd []string, labels map[string]string) (string, error)
 	// ContainerRunning reports whether container id exists and runs.
 	ContainerRunning(ctx context.Context, id string) (bool, error)
+	// Logs returns the last lines of a container's output, stdout and stderr
+	// together.
+	Logs(ctx context.Context, id string, lines int) (string, error)
 }
 
 // ErrNotFound is returned for objects that do not exist.
@@ -259,6 +266,36 @@ func (d *Client) ContainerRunning(ctx context.Context, id string) (bool, error) 
 		return false, err
 	}
 	return res.Container.State != nil && res.Container.State.Running, nil
+}
+
+// maxLogRead limits how much of a log is read: a line can be of any length.
+const maxLogRead = 1 << 20
+
+// Logs implements Engine.
+func (d *Client) Logs(ctx context.Context, id string, lines int) (string, error) {
+	res, err := d.c.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		if isNotFound(err) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	rc, err := d.c.ContainerLogs(ctx, id, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(lines)})
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	in := io.LimitReader(rc, maxLogRead)
+	var out bytes.Buffer
+	if res.Container.Config != nil && res.Container.Config.Tty {
+		_, err = io.Copy(&out, in) // a terminal has one stream, sent as it is
+	} else {
+		_, err = stdcopy.StdCopy(&out, &out, in)
+	}
+	if out.Len() > 0 {
+		return out.String(), nil // cut short is still useful
+	}
+	return "", err
 }
 
 // Untag implements Engine. A missing tag is not an error.

@@ -20,6 +20,10 @@ This guide covers running ddum after the [README quickstart](../README.md#setup)
   - [Updating Portainer itself](#updating-portainer-itself)
 - [Secrets](#secrets)
 - [Labels](#labels)
+- [Approving everything at once](#approving-everything-at-once)
+- [Problems: mentions and logs](#problems-mentions-and-logs)
+- [Waiting before an update](#waiting-before-an-update)
+- [Watching after an update](#watching-after-an-update)
 - [Scheduled deploys](#scheduled-deploys)
 - [Purging old images](#purging-old-images)
 - [Private registries](#private-registries)
@@ -72,8 +76,10 @@ At startup the bot checks whether `@everyone` can view the channel. If so, it lo
   - **Approve** turns an update card into "⏳ Deploy queued" with **Cancel**, then into the result with **Roll back**.
   - **Snooze**, **Roll back**, and the other confirmations happen on the card, and **Back**, **Keep**, or **Cancel** put it back.
 
+  When a newer version is posted for a stack, its earlier message is marked as replaced, with a link to the new one and no buttons.
+
   Errors, and every reply to a command run in another channel, stay private to the person who ran it. Cards are tracked in the database, so they keep updating across bot restarts, including a bot update's own result.
-- Destructive actions ask for confirmation first. These are rollback, removing a host, deleting a group, merging stacks, unsnooze-all, and approving a bot update.
+- Destructive actions ask for confirmation first. These are rollback, removing a host, deleting a group, merging stacks, unsnooze-all, **Approve all**, and approving a bot update.
 - Secrets are never accepted through Discord.
 
 To change who is authorized, edit `AUTHORIZED_DISCORD_IDS` and run `docker compose up -d ddum-bot`.
@@ -99,14 +105,14 @@ Run one agent on each additional Docker host. Agents connect to the bot, so the 
    ```
 
 2. **Give the new host the same agent key.** Copy the `AGENT_SHARED_KEY` value from the bot host's `.env` into a `.env` next to the new agent's `compose.yaml` (`chmod 600`), over a secure channel.
-3. **Generate a new agent ID** on the new host with `docker run --rm ghcr.io/dragondrew/ddum-agent:0.11.0 gen-id`, and put it in that `.env` as `AGENT_ID`. Every host needs its own ID.
+3. **Generate a new agent ID** on the new host with `docker run --rm ghcr.io/dragondrew/ddum-agent:0.15.0 gen-id`, and put it in that `.env` as `AGENT_ID`. Every host needs its own ID.
 4. **Write the agent's `compose.yaml`:**
 
    ```yaml
    name: ddum-agent
    services:
      ddum-agent:
-       image: ghcr.io/dragondrew/ddum-agent:0.11.0
+       image: ghcr.io/dragondrew/ddum-agent:0.15.0
        restart: unless-stopped
        labels:
          ddum.self: "agent"
@@ -139,7 +145,7 @@ On a host that Portainer manages, including one that runs only `portainer_agent`
    ```yaml
    services:
      ddum-agent:
-       image: ghcr.io/dragondrew/ddum-agent:0.11.0
+       image: ghcr.io/dragondrew/ddum-agent:0.15.0
        restart: unless-stopped
        labels:
          ddum.self: "agent"
@@ -161,7 +167,7 @@ On a host that Portainer manages, including one that runs only `portainer_agent`
 
 3. **Fill in the stack's Environment variables in Portainer:**
    - `AGENT_SHARED_KEY`: the same key as the bot's.
-   - `AGENT_ID`: a new UUID for this host, from `docker run --rm ghcr.io/dragondrew/ddum-agent:0.11.0 gen-id` or PowerShell's `[guid]::NewGuid().ToString()`.
+   - `AGENT_ID`: a new UUID for this host, from `docker run --rm ghcr.io/dragondrew/ddum-agent:0.15.0 gen-id` or PowerShell's `[guid]::NewGuid().ToString()`.
    - `HOST_DISPLAY_NAME`: the name shown in Discord.
    - `PORTAINER_URL`, `PORTAINER_TOKEN`, and `PORTAINER_ENDPOINT_ID`: the Portainer server, an access token from it, and this host's environment ID. The ID is the number in Portainer's URL when the environment is open.
 4. **Deploy, then approve:** deploy the stack, then approve **New host wants to register** in Discord.
@@ -378,7 +384,7 @@ Then switch over, one host at a time:
 
 Tokens, keys, and IDs go in a `.env` file next to `compose.yaml`, and `compose.yaml` references them as `${NAME}`. Compose reads `.env` from the project directory on its own, and substitutes each value only into the services that reference it, so every container gets only its own. Keep `.env` at `chmod 600` and out of any Git repository.
 
-If you prefer Docker or Compose secrets, every secret variable also has a `_FILE` variant naming a file; if both are set, the file wins. These secrets never appear in logs, the database, or Discord. Values from your stacks' env files and Portainer variables are masked in failure output. A secret written straight into a Compose file can't be told from the rest of the file, so an error that quotes it can reach Discord. Keep secrets in env files.
+If you prefer Docker or Compose secrets, every secret variable also has a `_FILE` variant naming a file; if both are set, the file wins. These secrets never appear in logs, the database, or Discord. Values from your stacks' env files and Portainer variables are masked in failure output, and [log lines](#problems-mentions-and-logs) are masked further. A secret written straight into a Compose file can't be told from the rest of the file, so an error that quotes it can reach Discord. Keep secrets in env files.
 
 | Secret | Who needs it | Variable |
 |---|---|---|
@@ -407,6 +413,59 @@ Labels are hints that ddum reads from your containers. Policies and groups are o
 | `ddum.group=<name>` | Puts the container in that update group when it is first seen. Removing it later in Discord is respected. |
 | `ddum.stack=<name>` | Groups containers that have no Compose project into one stack. |
 | `ddum.self=bot` / `ddum.self=agent` | Marks ddum's own containers. Required: see the quickstart. |
+
+## Approving everything at once
+
+`/update list` shows everything that is pending, on every host or on one with `host:`. **Approve all** under it lists what would be deployed, host by host, and asks before doing anything. The summary message and each host's list have the same button.
+
+- **What is included:** updates that are pending approval, and groups that can be approved. Anything snoozed, held, still waiting out its `wait_days` or handled by an automatic policy is left out, and so are updates of ddum itself. A version you rolled back, or whose automatic deploy failed, is left out too: approve it on its own if you want to try it again.
+- **Only what you saw:** if anything changed since the list was shown, nothing is approved and you get the new list.
+- **Each stack is deployed on its own,** one at a time per host, with its own checks and rollback. A failure in one doesn't stop the others.
+- **One card follows them all.** A deploy that fails also gets its own card, with **Roll back**. To undo one that worked, use `/rollback run`.
+- **Cancel** on the card stops the ones that haven't started.
+
+## Problems: mentions and logs
+
+ddum mentions you in the channel, so Discord notifies you, when:
+
+- an update or a rollback fails,
+- a container has [trouble after an update](#watching-after-an-update), or
+- a host goes offline, except in maintenance mode.
+
+Nothing else mentions anyone. By default it's everyone in `AUTHORIZED_DISCORD_IDS`. Set `MENTION_DISCORD_IDS` on the bot to other user IDs, or to `none`.
+
+**Log lines:** the first two also show the container's last 20 log lines. For a failed update they are on the result card and in `/history show`; for trouble after an update they join the message within a poll or so. This needs ddum-agent 0.15 or later.
+
+**Logs can contain secrets.** Before anything leaves the host, the agent masks the values in your stacks' env files, in Portainer's variables and in the container's own environment, as well as anything that looks like a password, token or login. It can't recognise everything, such as a secret read from a file and logged without a name. Log lines are stored in the bot's database and posted in the channel. To keep a host's logs on the host, set `SHARE_LOGS: "false"` on its agent.
+
+## Waiting before an update
+
+A bad release is often fixed within a day or two. `wait_days` holds a new version back until ddum has known about it for that long:
+
+```text
+/policy set scope:global wait_days:3
+```
+
+- **While it waits,** there is no message and no automatic deploy. `/update list` shows it with ⏳ and when the wait ends.
+- **When the wait ends,** ddum posts the usual message, or deploys the update if its policy is automatic.
+- **If a newer version comes out meanwhile,** the wait starts again with that one, and you get one message, not two. An image released more often than `wait_days` would never get through, so after three waits in a row ddum asks you instead, and leaves the decision to you even if the policy is automatic.
+- **To skip the wait,** for an urgent fix, use `/update approve`, or **Approve now** in `/update show`.
+- **The age counts from when ddum found the version,** not from its release date, which registries don't reliably give.
+- **A group** waits until every member's update is old enough.
+- **ddum's own updates** don't wait.
+
+It is off (0) unless you set it, at most 30 days, and works at every policy level.
+
+## Watching after an update
+
+A deploy counts as done once the new containers are healthy, or have stayed up for a short time. Some fail later. ddum keeps an eye on every container it updates for `watch_hours`, 24 unless you change it, and posts **⚠️ Trouble after an update** when one:
+
+- has restarted 3 times or more since the update, or
+- has been unhealthy, or stuck restarting, for 2 minutes.
+
+The message has a **Roll back** button while a rollback is possible. ddum never rolls back by itself here: the app may have changed its data since the update in a way the old version can't read, and a rollback restores the image, not the data. The message shows the container's last log lines; look at those first.
+
+Each container is reported once per update. The watch ends early if you roll back, update again, or change the container yourself. Change it with `/policy set watch_hours:` (up to 168), or turn it off with 0. Agents send restart counts every 5 minutes at the latest (`INVENTORY_INTERVAL_SECONDS`), so a report can take that long.
 
 ## Scheduled deploys
 
@@ -471,7 +530,7 @@ Without the bot's login, the image shows as untracked ("not found in its registr
 - **Agents** (0.14 and later) are updated from Discord too, never automatically. Each agent's update arrives as its own **🖥️ ddum agent update available** message; approving it asks for confirmation. The agent starts a short-lived helper container from its own image, which replaces the agent, checks that the new one comes up healthy, and puts the old one back if it doesn't. Deploys on that host wait meanwhile, usually a minute or two. Like the bot, an agent must run a published image pinned to a version, from a `compose.yaml` under its own `COMPOSE_ALLOWED_ROOTS` or from a Portainer stack. `ddum.protected=true` on the agent keeps it manual.
 - **Agents before 0.14** can't update themselves: change the image tag in the agent's `compose.yaml` and run `docker compose up -d`, or edit its Portainer stack.
 
-For the bot to be updatable, its `compose.yaml` must be under one of its agent's `COMPOSE_ALLOWED_ROOTS`, and it must run a published image pinned to a version (`ghcr.io/dragondrew/ddum-bot:0.11.0`, not `latest`). ddum can't see updates for an image you built locally.
+For the bot to be updatable, its `compose.yaml` must be under one of its agent's `COMPOSE_ALLOWED_ROOTS`, and it must run a published image pinned to a version (`ghcr.io/dragondrew/ddum-bot:0.15.0`, not `latest`). ddum can't see updates for an image you built locally.
 
 **Upgrading across releases:** update the bot first, then each agent (from its Discord message, once it runs 0.14 or later). Read the [changelog](../CHANGELOG.md) first, for anything a release needs from you. Each release is signed: the [release workflow](../.github/workflows/release.yml) has the command to check a signature.
 
@@ -545,6 +604,7 @@ A stack that is missing for more than 24 hours (`STACK_MISSING_GRACE_HOURS`) has
 | `COMMAND_LEASE_SECONDS` | `120` | How long an agent holds a command before it can be handed out again |
 | `COMMAND_EXPIRY_MINUTES` | `60` | A command not started by then expires |
 | `STACK_MISSING_GRACE_HOURS` | `24` | |
+| `MENTION_DISCORD_IDS` | everyone in `AUTHORIZED_DISCORD_IDS` | Comma-separated user IDs to mention when there is a problem, or `none` |
 | `NOTIFY_INDIVIDUAL_LIMIT` | `5` | More new stacks than this in one check are posted as a single summary |
 | `TZ` | `UTC` | The time zone of the times **Schedule** offers, for example `Australia/Sydney`; storage is always UTC |
 
@@ -569,6 +629,7 @@ A stack that is missing for more than 24 hours (`STACK_MISSING_GRACE_HOURS`) has
 | `PORTAINER_INSECURE_TLS` | `false` | Accepts any certificate |
 | `DOCKER_CONFIG` | unset | Directory with registry `config.json` for pulls |
 | `GHCR_TOKEN` / `_FILE` | unset | Logs pulls from `ghcr.io` and `lscr.io` in |
+| `SHARE_LOGS` | `true` | Send the last log lines of a container that failed. See [mentions and logs](#problems-mentions-and-logs) |
 | `SNAPSHOT_RETENTION_COUNT` | `3` | Per stack |
 | `LOG_LEVEL` | `info` | |
 
@@ -576,7 +637,7 @@ A host is shown **offline** once it has not polled for 90 seconds, or 3 poll int
 
 ## Limits
 
-- **Shared tag variables:** a tag set by one variable that several services use, as in the official Immich Compose file, isn't changed for you. Give each service its own variable or a literal tag. Digest updates of the same tag still work.
+- **Shared tag variables** are updated only when every service using the variable (or YAML anchor) has an update to the same tag, so they never end up on different versions. A variable that is also used for something else isn't changed for you.
 - **Multi-replica services** and **standalone `docker run` containers** are listed and checked, but you update them yourself.
 - **32-bit ARM** hosts can't be approved.
 - **Swarm and Kubernetes** aren't supported.

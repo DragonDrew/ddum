@@ -15,7 +15,7 @@ func stateColor(state string) int {
 	switch state {
 	case domain.StateHeld:
 		return colorProblem
-	case domain.StateSnoozed:
+	case domain.StateSnoozed, domain.StateWaiting:
 		return colorMuted
 	case domain.StateAutomatic, domain.StateDeploying:
 		return colorInfo
@@ -29,7 +29,18 @@ func displayState(state string) string {
 	if state == domain.StateAutomatic {
 		return "Automatic: deploys on its own"
 	}
+	if state == domain.StateWaiting {
+		return "Waiting until it is old enough"
+	}
 	return stateLabel(state)
+}
+
+// approveLabel says when a button would deploy ahead of wait_days.
+func approveLabel(skipsWait bool) string {
+	if skipsWait {
+		return "Approve now"
+	}
+	return "Approve"
 }
 
 // scopeMessage renders a stack's or group's update message. offerID backs
@@ -81,7 +92,7 @@ func scopeMessage(v scopeView, offerID string) Message {
 	row := discordgo.ActionsRow{}
 	if len(v.offerLines()) > 0 {
 		row.Components = append(row.Components,
-			discordgo.Button{Label: "Approve", Style: discordgo.SuccessButton, Emoji: &discordgo.ComponentEmoji{Name: "✅"},
+			discordgo.Button{Label: approveLabel(v.skipsWait()), Style: discordgo.SuccessButton, Emoji: &discordgo.ComponentEmoji{Name: "✅"},
 				CustomID: customID(actApprove, offerID), Disabled: !v.approvable()},
 			discordgo.Button{Label: "Schedule", Style: discordgo.PrimaryButton, Emoji: &discordgo.ComponentEmoji{Name: "⏰"},
 				CustomID: customID(actSchedule, offerID), Disabled: !v.approvable()})
@@ -123,7 +134,7 @@ func summaryMessage(title string, views []scopeView) Message {
 		}
 		e.Fields = append(e.Fields, field(iconHost+" "+escape(h), scopesTable(byHost[h], maxFieldValue), false))
 	}
-	return Message{Embeds: []*discordgo.MessageEmbed{e}, Components: navMenu(views)}
+	return Message{Embeds: []*discordgo.MessageEmbed{e}, Components: append(navMenu(views), approveAllRow(views, "")...)}
 }
 
 // mergeSuggestionMessage proposes /stack merge for a renamed stack.

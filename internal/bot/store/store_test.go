@@ -127,8 +127,13 @@ func TestMigrationMovesGlobalTagTrackToAny(t *testing.T) {
 			`INSERT INTO policies (id, scope_type, scope_id, tag_track, updated_at)
 				VALUES ('p-host', 'host', 'h1', 'same-major', '2026-11-16T00:00:00Z')`,
 			`DELETE FROM goose_db_version WHERE version_id >= 8`,
-			`DROP TABLE purge_runs`, // so migrations 9 and 10 can run again after 8
+			`DROP TABLE purge_runs`, // so later migrations can run again after 8
 			`ALTER TABLE policies DROP COLUMN tag_pattern`,
+			`DROP TABLE watches`,
+			`ALTER TABLE policies DROP COLUMN wait_days`,
+			`ALTER TABLE policies DROP COLUMN watch_hours`,
+			`ALTER TABLE updates DROP COLUMN wait_since`,
+			`ALTER TABLE containers DROP COLUMN restart_count`,
 		} {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatal(err)
@@ -159,8 +164,8 @@ func TestMigrationsApplyToEmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 10 {
-		t.Fatalf("schema version = %d, want 10", v)
+	if v != 11 {
+		t.Fatalf("schema version = %d, want 11", v)
 	}
 	for _, table := range []string{"agents", "hosts", "stacks", "containers", "update_groups",
 		"update_group_members", "policies", "operations", "operation_events", "updates",

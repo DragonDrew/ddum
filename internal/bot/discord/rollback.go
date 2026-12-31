@@ -61,14 +61,20 @@ func (r *Router) rollbackButton(ctx context.Context, it Interaction, opID string
 	return reply(m)
 }
 
-// resultBack puts an operation's result back on its card.
-func (r *Router) resultBack(ctx context.Context, opID string) Response {
+// resultBack puts an operation's result, or the trouble reported after it,
+// back on its card.
+func (r *Router) resultBack(ctx context.Context, it Interaction, opID string) Response {
 	if _, err := ids.Parse(opID); err != nil {
 		return ephemeral("This button is malformed.")
 	}
 	op, err := r.Store.GetOperation(ctx, opID)
 	if err != nil {
 		return ephemeral("That operation no longer exists.")
+	}
+	if card, err := r.Store.DiscordMessageAt(ctx, it.ChannelID, it.MessageID); err == nil && card.EntityType == entityWatch {
+		if m, err := r.Notify.troubleMessage(ctx, op); err == nil {
+			return updateTo(m)
+		}
 	}
 	return updateTo(r.Notify.resultMessage(ctx, op))
 }

@@ -435,6 +435,7 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 				for _, n := range names {
 					setOutcome(n, protocol.OutcomeFailed, "Portainer redeploy failed")
 				}
+				x.attachLogs(ctx, sp.stack.Compose.Project, before, p.Targets[i].StackID, res.Containers)
 				return res, err
 			}
 			if warning != "" {
@@ -446,6 +447,7 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 			}
 			se := fail(protocol.FailDeploy, "docker compose up: %v: %s", err, lastLine(out))
 			se.output = string(out)
+			x.attachLogs(ctx, sp.stack.Compose.Project, before, p.Targets[i].StackID, res.Containers)
 			if x.restoreEdits(ctx, sp.stack.Compose.Project, names, before, edited) {
 				se.msg += "; no container changed, so the Compose files were put back"
 			}
@@ -462,6 +464,7 @@ func (x *Executor) deploy(ctx context.Context, p protocol.DeployPayload, progres
 			}
 		}
 		if err != nil {
+			x.attachLogs(ctx, sp.stack.Compose.Project, before, p.Targets[i].StackID, res.Containers)
 			return res, err
 		}
 		// A stack Portainer can no longer read is not held against

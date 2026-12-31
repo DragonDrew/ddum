@@ -157,7 +157,12 @@ func TestMigration9KeepsOperations(t *testing.T) {
 	db.QueryRow(`SELECT count(*) FROM operations`).Scan(&opsBefore)
 	db.QueryRow(`SELECT count(*) FROM operation_events`).Scan(&eventsBefore)
 	for _, q := range []string{`DELETE FROM goose_db_version WHERE version_id >= 9`, `DROP TABLE purge_runs`,
-		`ALTER TABLE policies DROP COLUMN tag_pattern`} {
+		`ALTER TABLE policies DROP COLUMN tag_pattern`,
+		`DROP TABLE watches`,
+		`ALTER TABLE policies DROP COLUMN wait_days`,
+		`ALTER TABLE policies DROP COLUMN watch_hours`,
+		`ALTER TABLE updates DROP COLUMN wait_since`,
+		`ALTER TABLE containers DROP COLUMN restart_count`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

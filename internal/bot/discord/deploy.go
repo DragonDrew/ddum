@@ -9,6 +9,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"github.com/DragonDrew/ddum/internal/bot/domain"
 	"github.com/DragonDrew/ddum/internal/bot/store"
 	"github.com/DragonDrew/ddum/internal/ids"
 	"github.com/DragonDrew/ddum/internal/protocol"
@@ -174,6 +175,13 @@ func (r *Router) updateApprove(ctx context.Context, it Interaction) Response {
 	if u.Snoozed() {
 		e.Fields = append(e.Fields, field(iconSnoozed+" Snoozed", "Approving removes the snooze.", false))
 	}
+	policies, err := r.Store.Policies(ctx)
+	if err != nil {
+		return r.internalError("load policies", err)
+	}
+	if l := lineFor(u, c, policies); l.State == domain.StateWaiting {
+		e.Fields = append(e.Fields, field(iconWaiting+" Waiting", "It "+waitNote(l)+". Approving skips the wait.", false))
+	}
 	if u.ReleaseURL != "" {
 		e.Description += "\n[" + iconNotes + " Release notes](" + u.ReleaseURL + ")"
 	}
@@ -208,6 +216,9 @@ func (r *Router) cancelOperation(ctx context.Context, it Interaction, opID strin
 	}
 	resp := r.backToScope(ctx, it, op.ScopeID, note)
 	r.refresh(ctx, op.ScopeID)
+	if r.Notify != nil {
+		r.Notify.RefreshBatch(ctx, op.ID)
+	}
 	return resp
 }
 
@@ -275,7 +286,7 @@ func (r *Router) historyShow(ctx context.Context, it Interaction) Response {
 	if tail := op.Outcome.OutputTail; tail != "" {
 		e.Description += "\n**Output (end):**\n```\n" + strings.ReplaceAll(lastBytes(tail, 1500), "```", "'''") + "\n```"
 	}
-	return reply(Message{Embeds: []*discordgo.MessageEmbed{e}})
+	return reply(Message{Embeds: append([]*discordgo.MessageEmbed{e}, outcomeLogs(op)...)})
 }
 
 func lastBytes(s string, n int) string {
@@ -304,7 +315,8 @@ func (n *Notifier) OperationFinished(ctx context.Context, op store.Operation) {
 		return // one report per purge run, once every host has finished
 	}
 	n.enqueue(ctx, func(ctx context.Context) {
-		n.showOperation(ctx, op, n.resultMessage(ctx, op))
+		n.showResult(ctx, op)
+		n.refreshBatch(ctx, op.ID)
 		n.refreshStack(ctx, op.ScopeID)
 	})
 }
@@ -321,16 +333,41 @@ func (n *Notifier) resultMessage(ctx context.Context, op store.Operation) Messag
 			}
 		}
 	}
-	return Message{Embeds: []*discordgo.MessageEmbed{e}, Components: comps}
+	if until, err := n.Store.WatchedUntil(ctx, op.ID); err == nil && !until.IsZero() {
+		e.Description += "\n" + iconWatch + " Watched for trouble until " + discordTime(until)
+	}
+	return Message{Embeds: append([]*discordgo.MessageEmbed{e}, outcomeLogs(op)...), Components: comps}
+}
+
+// showResult shows how an operation ended. A failure notifies people: in the
+// new card, or, as an edit notifies nobody, in a short message that links to
+// the card. One that succeeded as part of Approve all shows on that card only.
+func (n *Notifier) showResult(ctx context.Context, op store.Operation) {
+	m := n.resultMessage(ctx, op)
+	msgs, _ := n.Store.DiscordMessages(ctx, entityOperation, op.ID)
+	if op.State == protocol.OpSucceeded && len(msgs) == 0 && n.batched(ctx, op.ID) {
+		return
+	}
+	failed := op.State == protocol.OpFailed || op.State == protocol.OpPartiallyFailed || op.State == protocol.OpInterrupted
+	if !failed || len(n.Mention) == 0 {
+		n.showOperation(ctx, op, m)
+		return
+	}
+	if posted := n.showOperation(ctx, op, n.problem(m)); posted || len(msgs) == 0 {
+		return
+	}
+	last := msgs[len(msgs)-1]
+	n.post(ctx, "operation failed", n.problem(Message{Content: operationTitle(op) + " on " + escape(op.HostName) +
+		": " + n.link(last.ChannelID, last.MessageID)}))
 }
 
 // showOperation edits the operation's card, or posts one if it has none
-// (or the card is gone).
-func (n *Notifier) showOperation(ctx context.Context, op store.Operation, m Message) {
+// (or the card is gone). It reports whether it posted one.
+func (n *Notifier) showOperation(ctx context.Context, op store.Operation, m Message) bool {
 	if msgs, err := n.Store.DiscordMessages(ctx, entityOperation, op.ID); err == nil && len(msgs) > 0 {
 		last := msgs[len(msgs)-1]
 		if err := n.Gateway.Edit(ctx, last.ChannelID, last.MessageID, m); err == nil {
-			return
+			return false
 		} else {
 			n.Log.Warn("edit operation card; posting a new one", "operation_id", op.ID, "err", err)
 		}
@@ -339,7 +376,9 @@ func (n *Notifier) showOperation(ctx context.Context, op store.Operation, m Mess
 		if err := n.Store.BindDiscordMessage(ctx, entityOperation, op.ID, n.ChannelID, id, n.Now()); err != nil {
 			n.Log.Error("record operation message", "operation_id", op.ID, "err", err)
 		}
+		return true
 	}
+	return false
 }
 
 // operationTitle names an outcome: what happened, then the scope.

@@ -280,21 +280,21 @@ func (s *Store) applyContainer(ctx context.Context, tx *sql.Tx, stackID string, 
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO containers (id, stack_id, identity_key, display_name, docker_id, docker_name, image_ref,
 			                        image_repository, running_digests_json, platform, runtime_state, health, protected,
-			                        self_role, ddum_labels_json, notes_json, tag_change_json, presence, last_seen_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, ?)`,
+			                        self_role, ddum_labels_json, notes_json, tag_change_json, restart_count, presence, last_seen_at, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, ?)`,
 			s.ids.New(), stackID, in.IdentityKey, in.IdentityKey, nullString(in.DockerID), nullString(in.DockerName),
 			nullString(in.ImageRef), repo, string(digests), nullString(in.Platform), nullString(in.State),
-			nullString(in.Health), in.Protected, self, string(labels), string(notes), tagChange, now, now, now)
+			nullString(in.Health), in.Protected, self, string(labels), string(notes), tagChange, in.RestartCount, now, now, now)
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
 		UPDATE containers SET docker_id = ?, docker_name = ?, image_ref = ?, image_repository = ?, running_digests_json = ?,
 		                      platform = ?, runtime_state = ?, health = ?, protected = ?, self_role = ?,
-		                      ddum_labels_json = ?, notes_json = ?, tag_change_json = ?, presence = 'present', last_seen_at = ?, updated_at = ?
+		                      ddum_labels_json = ?, notes_json = ?, tag_change_json = ?, restart_count = ?, presence = 'present', last_seen_at = ?, updated_at = ?
 		WHERE id = ?`,
 		nullString(in.DockerID), nullString(in.DockerName), nullString(in.ImageRef), repo, string(digests),
 		nullString(in.Platform), nullString(in.State), nullString(in.Health), in.Protected, self,
-		string(labels), string(notes), tagChange, now, now, cc.ExistingID)
+		string(labels), string(notes), tagChange, in.RestartCount, now, now, cc.ExistingID)
 	return err
 }
 

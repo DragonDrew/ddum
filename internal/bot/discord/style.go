@@ -37,6 +37,11 @@ const (
 	iconMaint     = "🛠️"
 	iconPublic    = "🔓"
 	iconNotes     = "📝"
+	iconWaiting   = "⏳"
+	iconWatch     = "👀"
+	iconReplaced  = "↪️"
+	iconLog       = "📄"
+	iconPolicy    = "⚙️"
 )
 
 // stateIcon is the icon of a displayed state.
@@ -52,6 +57,8 @@ func stateIcon(state string) string {
 		return iconHeld
 	case domain.StateDeploying:
 		return iconDeploying
+	case domain.StateWaiting:
+		return iconWaiting
 	}
 	return "⚪"
 }
