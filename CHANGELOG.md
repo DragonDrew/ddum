@@ -2,6 +2,15 @@
 
 What changed in each release, and what to do about it.
 
+## 0.14.1 (2026-12-31)
+
+A security update for the Go standard library and `golang.org/x/net`.
+
+**Upgrading:** no database changes. Update the bot and the agents; both are built with Go.
+
+- **Go 1.27.5 and `golang.org/x/net` 0.64.0** fix four vulnerabilities in code ddum uses: GO-2026-7052 and GO-2026-7051 (high CPU use in `net/http`), GO-2026-7049 (HTTP/2 connection reuse through an HTTPS proxy) and GO-2026-7038 (high memory use when decoding JSON).
+- **Docker client library 0.6.4**, and the agent image is now based on **Alpine 3.25**.
+
 ## 0.14.0 (2026-12-05)
 
 **Upgrading:** update the bot and every agent together. The bot no longer accepts protocol 1, so an agent older than 0.11 (or one that has never presented its own key) is refused until it is updated: check `/host show` lists a key fingerprint for every host first. Migrations 9 and 10 run at start-up; the bot copies the database to `ddum.db.before-schema-9` first.
